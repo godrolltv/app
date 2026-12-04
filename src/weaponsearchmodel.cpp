@@ -4,12 +4,9 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QUrlQuery>
-#include <QSettings>
+#include "launchersettings.h"
+#include "browserwindowpreferences.h"
 #include <QRegularExpression>
-#include <QProcess>
-#include <QFileInfo>
-#include <QStandardPaths>
-#include <QDir>
 #include <algorithm>
 #include <tuple>
 #include <set>
@@ -18,9 +15,11 @@ WeaponSearchModel::WeaponSearchModel(QObject *parent)
     : QAbstractListModel(parent)
 {
     // Load saved preferences
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     m_autoShowLatestSeason = settings.value("autoShowLatestSeason", true).toBool();
     m_openInPWA = settings.value("openInPWA", true).toBool();
+    m_inAppBrowser = settings.value("inAppBrowser", true).toBool();
+    m_customBrowserWindow = customBrowserWindowEnabled();
 }
 
 int WeaponSearchModel::rowCount(const QModelIndex &parent) const
@@ -1571,56 +1570,24 @@ void WeaponSearchModel::openWeapon(int index, bool forceBrowser)
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("source"), QStringLiteral("app"));
     weaponUrl.setQuery(query);
-    const QString url = weaponUrl.toString(QUrl::FullyEncoded);
-    
-    bool useChromeAppMode = m_openInPWA && !forceBrowser;
+    openPage(weaponUrl, forceBrowser);
+}
 
-#ifdef Q_OS_WIN
-    // App mode is Chrome-specific. Respect the user's browser choice instead
-    // of forcing Chrome merely because it happens to be installed.
-    if (useChromeAppMode) {
-        QSettings defaultBrowser(
-            "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
-            QSettings::NativeFormat);
-        const QString browserProgId = defaultBrowser.value("ProgId").toString();
-        useChromeAppMode = browserProgId.startsWith("ChromeHTML", Qt::CaseInsensitive);
-    }
-
-#endif
-
-    // Non-Chrome defaults and disabled PWA mode use the system browser.
-    if (!useChromeAppMode) {
-        QDesktopServices::openUrl(weaponUrl);
+void WeaponSearchModel::openPage(const QUrl &url, bool forceBrowser)
+{
+    if (!url.isValid() || url.scheme() != "https" || url.host() != "godroll.tv" ||
+        !url.userInfo().isEmpty() || url.port(443) != 443)
         return;
-    }
-    
-    // Try to find Chrome
-    QString chromePath;
-    
-    // Check common Chrome locations on Windows
-    QStringList chromePaths = {
-        QStandardPaths::findExecutable("chrome"),
-        "C:/Program Files/Google/Chrome/Application/chrome.exe",
-        "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-        QDir::homePath() + "/AppData/Local/Google/Chrome/Application/chrome.exe"
-    };
-    
-    for (const QString &path : chromePaths) {
-        if (!path.isEmpty() && QFileInfo::exists(path)) {
-            chromePath = path;
-            break;
+    if (!forceBrowser) {
+        if (m_inAppBrowser) {
+            if (m_appWindowOpener && m_appWindowOpener(url))
+                return;
+        } else if (m_openInPWA && m_browserAppOpener && m_browserAppOpener(url)) {
+            return;
         }
     }
-    
-    if (!chromePath.isEmpty()) {
-        // Open in Chrome app mode (PWA-like standalone window)
-        if (QProcess::startDetached(chromePath, {"--app=" + url}))
-            return;
-    }
-
-    // Chrome may be absent or fail to launch; always fall back to the user's
-    // configured default browser instead of dropping the request.
-    QDesktopServices::openUrl(weaponUrl);
+    // Ctrl and failed/unsupported app windows always use the system browser.
+    QDesktopServices::openUrl(url);
 }
 
 void WeaponSearchModel::clearSearch()
@@ -1647,7 +1614,7 @@ void WeaponSearchModel::setAutoShowLatestSeason(bool autoShow)
     m_autoShowLatestSeason = autoShow;
     
     // Save preference
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     settings.setValue("autoShowLatestSeason", autoShow);
     
     emit autoShowLatestSeasonChanged();
@@ -1661,8 +1628,33 @@ void WeaponSearchModel::setOpenInPWA(bool open)
     m_openInPWA = open;
     
     // Save preference
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     settings.setValue("openInPWA", open);
     
     emit openInPWAChanged();
+}
+
+void WeaponSearchModel::setInAppBrowser(bool enabled)
+{
+    if (m_inAppBrowser == enabled)
+        return;
+    m_inAppBrowser = enabled;
+    LauncherSettings settings;
+    settings.setValue("inAppBrowser", enabled);
+    emit inAppBrowserChanged();
+}
+
+bool WeaponSearchModel::customWindowAvailable() const
+{
+    return customBrowserWindowAvailable();
+}
+
+void WeaponSearchModel::setCustomBrowserWindow(bool enabled)
+{
+    if (!customWindowAvailable() || m_customBrowserWindow == enabled) return;
+    m_customBrowserWindow = enabled;
+    LauncherSettings settings;
+    settings.setValue("customBrowserWindow", enabled);
+    settings.sync();
+    emit customBrowserWindowChanged();
 }

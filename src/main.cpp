@@ -24,6 +24,11 @@
 #include <memory>
 #include "weaponsearchmodel.h"
 #include "globalhotkey.h"
+#include "appwindowcontroller.h"
+#include "browserlauncher.h"
+#include "embeddedbrowserwindow.h"
+#include "browserprocess.h"
+#include "browserpreparingwindow.h"
 #include "weaponloader.h"
 #include "trayicon.h"
 #include "updatechecker.h"
@@ -160,6 +165,7 @@ private:
 
 int main(int argc, char *argv[])
 {
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     qDebug() << "Starting Godroll.tv Launcher v" << APP_VERSION;
     
     QApplication app(argc, argv);
@@ -168,6 +174,14 @@ int main(int argc, char *argv[])
     app.setApplicationVersion(APP_VERSION);
     app.setOrganizationName("Godroll.tv");
     app.setQuitOnLastWindowClosed(false); // Keep running in background
+
+    // Browser helpers have their own GUI thread and never register the launcher
+    // instance, shortcuts, tray, startup entry, or update/weapon services.
+    const QStringList arguments = app.arguments();
+    if (arguments.contains("--browser-host")) {
+        if (arguments.size() != 4 || arguments[1] != "--browser-host") return 2;
+        return runBrowserHost(app, arguments[2], arguments[3]);
+    }
 
     // Single instance check using shared memory
     QSharedMemory sharedMemory("GodrollLauncherSingleInstance");
@@ -239,61 +253,7 @@ int main(int argc, char *argv[])
 
     std::unique_ptr<BootSplashScreen> bootSplash;
     {
-        QPixmap splashPixmap(460, 220);
-        splashPixmap.fill(Qt::transparent);
-
-        QPainter painter(&splashPixmap);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setRenderHint(QPainter::TextAntialiasing);
-
-        // Match the launcher's 14/700 corner-radius ratio and translucent
-        // #1a1a1a surface instead of using an opaque native window rectangle.
-        painter.setPen(QPen(QColor(45, 45, 45, 220), 1));
-        painter.setBrush(QColor(26, 26, 26, 204));
-        painter.drawRoundedRect(QRectF(0.5, 0.5,
-                                      splashPixmap.width() - 1.0,
-                                      splashPixmap.height() - 1.0),
-                                9.2, 9.2);
-
-        QFont godrollFont("Space Grotesk");
-        godrollFont.setPixelSize(36);
-        godrollFont.setWeight(QFont::Bold);
-        godrollFont.setLetterSpacing(QFont::AbsoluteSpacing, 2);
-        const QFontMetricsF godrollMetrics(godrollFont);
-
-        QFont tvFont("Space Grotesk");
-        tvFont.setPixelSize(16);
-        tvFont.setWeight(QFont::Bold);
-        const QFontMetricsF tvMetrics(tvFont);
-
-        constexpr qreal iconSize = 40;
-        constexpr qreal iconSpacing = 12;
-        const qreal godrollWidth = godrollMetrics.horizontalAdvance("GODROLL");
-        const qreal tvWidth = tvMetrics.horizontalAdvance("TV");
-        const qreal rowWidth = iconSize + iconSpacing + godrollWidth + tvWidth;
-        const qreal rowHeight = qMax(iconSize, godrollMetrics.height());
-        const qreal rowX = (splashPixmap.width() - rowWidth) / 2.0;
-        const qreal rowY = 52;
-
-        QPixmap logo = QIcon(":/qt/qml/GodrollLauncher/resources/logo.svg")
-                           .pixmap(iconSize, iconSize);
-        painter.drawPixmap(QPointF(rowX, rowY + (rowHeight - iconSize) / 2.0),
-                           logo);
-
-        const qreal godrollX = rowX + iconSize + iconSpacing;
-        const qreal godrollTop = rowY + (rowHeight - godrollMetrics.height()) / 2.0;
-        painter.setFont(godrollFont);
-        painter.setPen(QColor("#ffffff"));
-        painter.drawText(QPointF(godrollX,
-                                 godrollTop + godrollMetrics.ascent()),
-                         "GODROLL");
-
-        painter.setFont(tvFont);
-        painter.setPen(QColor("#09d7d0"));
-        painter.drawText(QPointF(godrollX + godrollWidth,
-                                 godrollTop + 6 + tvMetrics.ascent()),
-                         "TV");
-        painter.end();
+        const QPixmap splashPixmap = bootSplashVisual();
 
         bootSplash = std::make_unique<BootSplashScreen>(splashPixmap,
             Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint);
@@ -448,9 +408,54 @@ int main(int argc, char *argv[])
 
     setBootStage("Setting up your keyboard shortcut...");
     GlobalHotkey hotkey;
+    GlobalHotkey appWindowHotkey("appWindowShortcut", QString(), true);
+    std::unique_ptr<BrowserPreparingWindow> browserPreparing;
+    QPointer<QQuickWindow> browserPreparingOwner;
+    BrowserProcessController browserProcess;
+    QObject::connect(&browserProcess, &BrowserProcessController::preparingChanged,
+                     &app, [&browserPreparing, &browserPreparingOwner](bool preparing) {
+        if (browserPreparingOwner) browserPreparingOwner->setProperty("browserPreparingVisible", preparing);
+        if (preparing) {
+            if (!browserPreparing) browserPreparing = std::make_unique<BrowserPreparingWindow>();
+            browserPreparing->present(browserPreparingOwner);
+        } else if (browserPreparing) {
+            browserPreparing->hide();
+        }
+    });
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &browserProcess, &BrowserProcessController::shutdown);
+    searchModel.setAppWindowOpener([&browserProcess](const QUrl &url) {
+        return browserProcess.openWeapon(url);
+    });
+    searchModel.setBrowserAppOpener(tryOpenBrowserAppWindow);
 
     setBootStage("Adding Godroll.tv to the system tray...");
     TrayIcon trayIcon;
+    const auto openInventory = [&trayIcon, &browserProcess, &searchModel]() {
+        if (!trayIcon.isBootComplete())
+            return;
+        if (searchModel.inAppBrowser())
+            browserProcess.toggleInventory();
+        else
+            searchModel.openPage(QUrl("https://godroll.tv/my-inventory?source=app"));
+    };
+    QObject::connect(&appWindowHotkey, &GlobalHotkey::activated, &browserProcess, openInventory);
+    QObject::connect(&trayIcon, &TrayIcon::inventoryRequested, &browserProcess, openInventory);
+    auto updateAppWindowHotkeyStatus = [&trayIcon, &appWindowHotkey]() {
+        trayIcon.setAppWindowHotkeyStatus(appWindowHotkey.shortcutText(), appWindowHotkey.isRegistered());
+    };
+    QObject::connect(&appWindowHotkey, &GlobalHotkey::shortcutChanged,
+                     &trayIcon, updateAppWindowHotkeyStatus);
+    QObject::connect(&appWindowHotkey, &GlobalHotkey::registeredChanged,
+                     &trayIcon, updateAppWindowHotkeyStatus);
+    QObject::connect(&appWindowHotkey, &GlobalHotkey::registrationFailed,
+                     &trayIcon, &TrayIcon::showAppWindowError);
+    QObject::connect(&browserProcess, &BrowserProcessController::errorOccurred,
+                     &trayIcon, &TrayIcon::showAppWindowError);
+    QObject::connect(&searchModel, &WeaponSearchModel::inAppBrowserChanged,
+                     &browserProcess, [&trayIcon, &browserProcess, &searchModel]() {
+        if (trayIcon.isBootComplete() && searchModel.inAppBrowser()) browserProcess.warmUp();
+    });
+    updateAppWindowHotkeyStatus();
 
     setBootStage("Checking app services...");
     UpdateChecker updateChecker;
@@ -549,6 +554,7 @@ int main(int argc, char *argv[])
     // Expose C++ objects to QML
     engine.rootContext()->setContextProperty("searchModel", &searchModel);
     engine.rootContext()->setContextProperty("hotkey", &hotkey);
+    engine.rootContext()->setContextProperty("appWindowHotkey", &appWindowHotkey);
     engine.rootContext()->setContextProperty("trayIcon", &trayIcon);
     engine.rootContext()->setContextProperty("weaponLoader", &weaponLoader);
     engine.rootContext()->setContextProperty("updateChecker", &updateChecker);
@@ -573,8 +579,17 @@ int main(int argc, char *argv[])
 
     if (!engine.rootObjects().isEmpty()) {
         auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        browserPreparingOwner = mainWindow;
         trayIcon.setMainWindow(mainWindow);
         if (mainWindow) {
+            QObject::connect(&browserProcess, &BrowserProcessController::stateReceived,
+                             mainWindow, [mainWindow](const QJsonObject &state) {
+                // Hide only after the inventory shortcut actually shows/raises
+                // the browser, never on warm-up, failure, or a hide toggle.
+                if (state.value("action").toString() == "toggle" &&
+                    state.value("inventoryVisible").toBool() && mainWindow->isVisible())
+                    QMetaObject::invokeMethod(mainWindow, "hideWindow", Q_ARG(QVariant, false));
+            });
             QObject::connect(mainWindow, &QQuickWindow::closing,
                              &app, [&app]() { app.quit(); });
         }
@@ -583,6 +598,7 @@ int main(int argc, char *argv[])
     auto bootCompletionScheduled = std::make_shared<bool>(false);
     auto completeBoot = [&app, &engine, &bootSplash, &setBootStage,
                          &bootWatchdog, &bootFinished, &retryScheduled, &trayIcon,
+                         &browserProcess, &searchModel,
                          bootCompletionScheduled, holdSplash](const QString &stage, int delayMs) {
         if (*bootCompletionScheduled)
             return;
@@ -600,7 +616,7 @@ int main(int argc, char *argv[])
             return;
 
         QTimer::singleShot(delayMs, &app,
-                           [&app, &engine, &bootSplash, &trayIcon]() {
+                           [&app, &engine, &bootSplash, &trayIcon, &browserProcess, &searchModel]() {
             if (bootSplash) {
                 bootSplash->allowClose();
                 bootSplash->close();
@@ -611,6 +627,7 @@ int main(int argc, char *argv[])
                 QMetaObject::invokeMethod(engine.rootObjects().constFirst(),
                                           "completeBoot", Qt::DirectConnection);
                 trayIcon.setBootComplete(true);
+                if (searchModel.inAppBrowser()) browserProcess.warmUp();
             }
         });
     };
@@ -629,6 +646,11 @@ int main(int argc, char *argv[])
     });
 
     // Start network work only after the native splash and QML scene exist.
+    // Overlap Chromium warm-up with weapon loading; never hold up boot or
+    // initialize a browser during the diagnostic stalled/failing boot modes.
+    QTimer::singleShot(0, &browserProcess, [&browserProcess, &searchModel, failBoot, holdSplash]() {
+        if (!failBoot && !holdSplash && searchModel.inAppBrowser()) browserProcess.warmUp();
+    });
     QTimer::singleShot(0, &weaponLoader,
                        [&weaponLoader, &setBootStage, failBoot,
                         simulatedFailureStageIndex]() {

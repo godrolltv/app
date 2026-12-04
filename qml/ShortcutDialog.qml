@@ -19,6 +19,8 @@ Rectangle {
     property bool selectionValid: false
     property string validationMessage: ""
     property bool closing: false
+    property var shortcutController: hotkey
+    property bool appWindowMode: false
     signal closed()
 
     function validateSelection() {
@@ -27,16 +29,21 @@ Rectangle {
             validationMessage = "Press a shortcut to continue."
             return
         }
-        const result = hotkey.validateShortcutForUi(selectedShortcut)
+        const result = shortcutController.validateShortcutForUi(selectedShortcut)
         selectionValid = result.valid
         validationMessage = result.message
     }
 
-    function openDialog(isUnavailable) {
+    function openDialog(isUnavailable, forAppWindow) {
+        if (visible)
+            return
+        appWindowMode = !!forAppWindow
+        shortcutController = appWindowMode ? appWindowHotkey : hotkey
         closing = false
-        unavailableMode = isUnavailable
+        unavailableMode = isUnavailable && shortcutController.shortcutText.length > 0
         hotkey.suspendForShortcutCapture()
-        selectedShortcut = hotkey.shortcutText
+        appWindowHotkey.suspendForShortcutCapture()
+        selectedShortcut = shortcutController.shortcutText
         validateSelection()
         visible = true
         openAnimation.restart()
@@ -68,6 +75,7 @@ Rectangle {
             shortcutDialog.visible = false
             shortcutDialog.closing = false
             hotkey.resumeAfterShortcutCapture()
+            appWindowHotkey.resumeAfterShortcutCapture()
             shortcutDialog.closed()
         }
     }
@@ -98,9 +106,10 @@ Rectangle {
 
                 Text {
                     Layout.fillWidth: true
-                    text: shortcutDialog.unavailableMode
-                        ? "Global Shortcut Unavailable"
-                        : "Change Global Shortcut"
+                    text: shortcutDialog.appWindowMode
+                        ? (shortcutDialog.unavailableMode ? "My Inventory Shortcut Unavailable" : "Change My Inventory shortcut")
+                        : (shortcutDialog.unavailableMode ? "Global Shortcut Unavailable" : "Change Global Shortcut")
+                    wrapMode: Text.WordWrap
                     font.family: shortcutDialog.mainFont
                     font.pixelSize: 20
                     font.weight: Font.Bold
@@ -111,7 +120,9 @@ Rectangle {
                     Layout.fillWidth: true
                     text: shortcutDialog.unavailableMode
                         ? "Your saved shortcut is already being used. You can choose a new one below."
-                        : "Choose the shortcut that toggles Godroll.tv Launcher."
+                        : (shortcutDialog.appWindowMode
+                            ? "Bring My Inventory to the front, or close it when already active."
+                            : "Choose the shortcut that toggles Godroll.tv Launcher.")
                     font.family: shortcutDialog.mainFont
                     font.pixelSize: 13
                     color: "#aaaaaa"
@@ -155,11 +166,14 @@ Rectangle {
                     return
                 }
                 if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                    event.accepted = false
-                    return
+                    const modifiedTab = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0
+                    if (!shortcutDialog.appWindowMode || !modifiedTab) {
+                        event.accepted = false
+                        return
+                    }
                 }
                 event.accepted = true
-                const captured = hotkey.shortcutFromKey(event.key, event.modifiers)
+                const captured = shortcutDialog.shortcutController.shortcutFromKey(event.key, event.modifiers)
                 if (captured.length === 0)
                     return
                 shortcutDialog.selectedShortcut = captured
@@ -181,7 +195,9 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
-            text: "Letters and numbers require Alt, Ctrl, Shift, or Windows. Available function keys can be used alone."
+            text: shortcutDialog.appWindowMode
+                ? "Shift+Tab overrides backward navigation in other apps and may conflict with game overlays. You can choose another shortcut."
+                : "Letters and numbers require Alt, Ctrl, Shift, or Windows. Available function keys can be used alone."
             font.family: shortcutDialog.mainFont
             font.pixelSize: 12
             color: "#888888"
@@ -251,7 +267,9 @@ Rectangle {
                 Behavior on scale { NumberAnimation { duration: 80; easing.type: Easing.OutCubic } }
 
                 function saveShortcut() {
-                    if (hotkey.setShortcut(shortcutDialog.selectedShortcut)) {
+                    if (!shortcutDialog.selectionValid)
+                        return
+                    if (shortcutDialog.shortcutController.setShortcut(shortcutDialog.selectedShortcut)) {
                         shortcutDialog.closeDialog()
                     } else {
                         shortcutDialog.validateSelection()
@@ -300,13 +318,14 @@ Rectangle {
         Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
         Behavior on scale { NumberAnimation { duration: 80; easing.type: Easing.OutCubic } }
 
-        Text {
+        Image {
             anchors.centerIn: parent
-            text: "✕"
-            font.pixelSize: 14
-            color: closeMouse.containsMouse ? "white" : "#666666"
+            width: 16
+            height: 16
+            source: "qrc:/qt/qml/GodrollLauncher/resources/close-icon.svg"
+            opacity: closeMouse.containsMouse ? 1 : 0.6
 
-            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
 
         MouseArea {

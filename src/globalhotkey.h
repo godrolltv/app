@@ -19,15 +19,19 @@ class GlobalHotkey : public QObject, public QAbstractNativeEventFilter
     Q_OBJECT
     Q_PROPERTY(QString shortcutText READ shortcutText NOTIFY shortcutChanged)
     Q_PROPERTY(bool registered READ isRegistered NOTIFY registeredChanged)
+    Q_PROPERTY(bool allowsModifiedTab READ allowsModifiedTab CONSTANT)
 
 public:
     explicit GlobalHotkey(QObject *parent = nullptr);
+    GlobalHotkey(const QString &settingsKey, const QString &defaultShortcut,
+                 bool allowModifiedTab, QObject *parent = nullptr);
     ~GlobalHotkey();
 
     bool registerHotkey(int key, int modifiers);
     void unregisterHotkey();
     QString shortcutText() const { return m_shortcutText; }
     bool isRegistered() const { return m_registered; }
+    bool allowsModifiedTab() const { return m_allowModifiedTab; }
     QString lastErrorMessage() const { return m_lastErrorMessage; }
     bool validateShortcut(const QString &shortcut, QString &message) const;
     Q_INVOKABLE QVariantMap validateShortcutForUi(const QString &shortcut) const;
@@ -37,6 +41,7 @@ public slots:
     bool setShortcut(const QString &shortcut);
     void suspendForShortcutCapture();
     void resumeAfterShortcutCapture();
+    void setSettingsFocusSuspended(bool suspended);
 
 signals:
     void activated();
@@ -53,6 +58,8 @@ protected:
 
 private:
     void setRegistered(bool registered);
+    void setSuspension(bool &reason, bool suspended);
+    void queueActivation();
 
 #ifdef Q_OS_WIN
     bool registerSequence(const QKeySequence &sequence);
@@ -62,8 +69,12 @@ private:
     QString m_shortcutText;
     QString m_lastErrorMessage;
     bool m_registered = false;
+    bool m_activationPending = false;
     bool m_captureSuspended = false;
-    bool m_wasRegisteredBeforeCapture = false;
+    bool m_settingsFocusSuspended = false;
+    bool m_wasRegisteredBeforeSuspension = false;
+    QString m_settingsKey;
+    bool m_allowModifiedTab = false;
 
 #ifdef Q_OS_WIN
     int m_hotkeyId;

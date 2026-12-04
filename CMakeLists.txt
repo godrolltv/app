@@ -10,7 +10,13 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 # Qt packages
-find_package(Qt6 REQUIRED COMPONENTS Core Quick Network Widgets Concurrent)
+# Qt 6.10.1 can dereference a null GPU channel manager at WebEngine startup
+# (QTBUG-142720). Keep local and release builds on the fixed runtime.
+find_package(Qt6 6.10.2 REQUIRED COMPONENTS Core Quick Network Widgets Concurrent WebEngineWidgets)
+
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
 
 qt_standard_project_setup()
 
@@ -29,6 +35,11 @@ set(SOURCES
     src/main.cpp
     src/weaponsearchmodel.cpp
     src/globalhotkey.cpp
+    src/appwindowcontroller.cpp
+    src/embeddedbrowserwindow.cpp
+    src/browserprocess.cpp
+    src/browsertitlebar.cpp
+    src/browserlauncher.cpp
     src/weaponloader.cpp
     src/trayicon.cpp
     src/updatechecker.cpp
@@ -36,8 +47,14 @@ set(SOURCES
 )
 
 set(HEADERS
+    src/launchersettings.h
     src/weaponsearchmodel.h
     src/globalhotkey.h
+    src/appwindowcontroller.h
+    src/embeddedbrowserwindow.h
+    src/browserprocess.h
+    src/browsertitlebar.h
+    src/browserlauncher.h
     src/weaponloader.h
     src/trayicon.h
     src/seasonmapping.h
@@ -72,8 +89,11 @@ qt_add_qml_module(GodrollLauncher
         qml/UpdateDialog.qml
         qml/UpdateErrorDialog.qml
         qml/ShortcutDialog.qml
+        qml/SettingsPage.qml
+        qml/SettingsDialog.qml
     RESOURCES
         resources/logo.svg
+        resources/close-icon.svg
         resources/search-icon.svg
         resources/accelerated-assault.png
         resources/champion-barrier.svg
@@ -88,6 +108,7 @@ target_link_libraries(GodrollLauncher PRIVATE
     Qt6::Network
     Qt6::Widgets
     Qt6::Concurrent
+    Qt6::WebEngineWidgets
 )
 
 include(CTest)
@@ -122,6 +143,91 @@ if(BUILD_TESTING)
         Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Qt6::Test
     )
     add_test(NAME network_failure_handling COMMAND GodrollNetworkTests)
+
+    qt_add_executable(GodrollEmbeddedBrowserTests
+        tests/embedded_browser_tests.cpp
+        src/embeddedbrowserwindow.cpp src/embeddedbrowserwindow.h
+        src/browsertitlebar.cpp src/browsertitlebar.h
+        src/appwindowcontroller.cpp src/appwindowcontroller.h
+    )
+    target_include_directories(GodrollEmbeddedBrowserTests PRIVATE src)
+    target_link_libraries(GodrollEmbeddedBrowserTests PRIVATE
+        Qt6::Core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network Qt6::Test
+    )
+    add_test(NAME embedded_browser_window COMMAND GodrollEmbeddedBrowserTests)
+    qt_add_resources(GodrollEmbeddedBrowserTests browser_test_assets
+        PREFIX "/qt/qml/GodrollLauncher"
+        FILES resources/logo.svg resources/fonts/SpaceGrotesk.ttf
+    )
+    get_target_property(qt_qmake_executable Qt6::qmake IMPORTED_LOCATION)
+    execute_process(COMMAND "${qt_qmake_executable}" -query QT_INSTALL_PLUGINS
+        OUTPUT_VARIABLE qt_test_plugin_directory OUTPUT_STRIP_TRAILING_WHITESPACE)
+    set_tests_properties(embedded_browser_window PROPERTIES
+        # windeployqt deploys qwindows, not qoffscreen. Tests must explicitly
+        # use the matching SDK plugin even after the app has been deployed.
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${qt_test_plugin_directory}/platforms;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu"
+        TIMEOUT 30
+    )
+
+    qt_add_executable(GodrollSettingsTests
+        tests/settings_tests.cpp
+        src/weaponsearchmodel.cpp src/weaponsearchmodel.h
+    )
+    target_include_directories(GodrollSettingsTests PRIVATE src)
+    target_compile_definitions(GodrollSettingsTests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(GodrollSettingsTests PRIVATE Qt6::Core Qt6::Widgets Qt6::Quick Qt6::Test)
+    qt_add_resources(GodrollSettingsTests settings_test_assets
+        PREFIX "/qt/qml/GodrollLauncher"
+        FILES resources/logo.svg resources/close-icon.svg resources/search-icon.svg resources/fonts/SpaceGrotesk.ttf
+    )
+    add_test(NAME settings_and_browser_preferences COMMAND GodrollSettingsTests
+        -o "${CMAKE_CURRENT_BINARY_DIR}/settings-test-results.txt,txt")
+    set_tests_properties(settings_and_browser_preferences PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${qt_test_plugin_directory}/platforms;QT_QUICK_BACKEND=software"
+        TIMEOUT 60
+    )
+
+    if(WIN32)
+        qt_add_executable(GodrollAppWindowTests
+            tests/app_window_tests.cpp
+            src/appwindowcontroller.cpp src/appwindowcontroller.h
+            src/globalhotkey.cpp src/globalhotkey.h
+        )
+        target_include_directories(GodrollAppWindowTests PRIVATE src)
+        target_link_libraries(GodrollAppWindowTests PRIVATE
+            Qt6::Core Qt6::Gui Qt6::Test shell32 ole32
+        )
+        add_test(NAME app_window_shortcut COMMAND GodrollAppWindowTests)
+    endif()
+
+    qt_add_executable(GodrollBrowserProcessTests
+        tests/browser_process_tests.cpp
+        src/browserprocess.cpp src/browserprocess.h
+        src/embeddedbrowserwindow.cpp src/embeddedbrowserwindow.h
+        src/browsertitlebar.cpp src/browsertitlebar.h
+        src/appwindowcontroller.cpp src/appwindowcontroller.h
+    )
+    target_include_directories(GodrollBrowserProcessTests PRIVATE src)
+    target_link_libraries(GodrollBrowserProcessTests PRIVATE
+        Qt6::Core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network Qt6::Test)
+    qt_add_resources(GodrollBrowserProcessTests browser_process_assets
+        PREFIX "/qt/qml/GodrollLauncher"
+        FILES resources/logo.svg resources/fonts/SpaceGrotesk.ttf
+    )
+    add_test(NAME browser_process_isolation COMMAND GodrollBrowserProcessTests)
+    set_tests_properties(browser_process_isolation PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${qt_test_plugin_directory}/platforms;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu"
+        TIMEOUT 60
+    )
+
+    # Production constructors explicitly use NativeFormat; setDefaultFormat()
+    # cannot isolate them. Compile every test with a temporary settings store.
+    foreach(test_target IN ITEMS GodrollLauncherTests GodrollNetworkTests
+            GodrollEmbeddedBrowserTests GodrollSettingsTests GodrollAppWindowTests GodrollBrowserProcessTests)
+        if(TARGET ${test_target})
+            target_compile_definitions(${test_target} PRIVATE GODROLL_TEST_SETTINGS)
+        endif()
+    endforeach()
 endif()
 
 # macOS specific - link Carbon framework for global hotkeys
@@ -134,6 +240,7 @@ endif()
 
 # Windows specific
 if(WIN32)
+    target_link_libraries(GodrollLauncher PRIVATE shell32 ole32)
     set_target_properties(GodrollLauncher PROPERTIES
         WIN32_EXECUTABLE TRUE
     )

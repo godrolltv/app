@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QPolygon>
 #include <QSettings>
+#include "launchersettings.h"
 #include <QDir>
 #include <QFile>
 #include <QStandardPaths>
@@ -129,23 +130,35 @@ TrayIcon::TrayIcon(QObject *parent)
 
     m_autoRefreshAction = new QAction("Auto Refresh Weapon List", this);
     m_autoRefreshAction->setCheckable(true);
-    QSettings autoRefreshSettings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings autoRefreshSettings;
     m_autoRefreshAction->setChecked(autoRefreshSettings.value("autoRefreshWeapons", true).toBool());
     m_autoRefreshAction->setToolTip("Refresh weapon data automatically when Godroll.tv changes.");
     connect(m_autoRefreshAction, &QAction::toggled, this, &TrayIcon::autoRefreshToggled);
 
-    m_preferPwaAction = new QAction("Prefer PWA Mode", this);
+    m_preferPwaAction = new QAction("Prefer App Mode", this);
     m_preferPwaAction->setCheckable(true);
-    QSettings launcherSettings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings launcherSettings;
     m_preferPwaAction->setChecked(launcherSettings.value("openInPWA", true).toBool());
     m_preferPwaAction->setToolTip(
-        "Open weapons in a standalone app-style window when supported.");
+        "Open weapons in the maximized Godroll.tv window. Hold Ctrl to use your browser instead.");
     connect(m_preferPwaAction, &QAction::toggled,
             this, &TrayIcon::preferPwaModeToggled);
 
     m_hotkeyAction = new QAction("Change Global Shortcut", this);
     m_hotkeyAction->setToolTip("Choose the global shortcut used to toggle the launcher.");
     connect(m_hotkeyAction, &QAction::triggered, this, &TrayIcon::hotkeyEditorRequested);
+
+    m_appWindowHotkeyAction = new QAction("Change My Inventory shortcut", this);
+    m_appWindowHotkeyAction->setToolTip("Choose a shortcut to bring My Inventory to the front, or close it when already active.");
+    connect(m_appWindowHotkeyAction, &QAction::triggered, this, &TrayIcon::appWindowHotkeyEditorRequested);
+
+    m_settingsAction = new QAction("Settings", this);
+    m_settingsAction->setToolTip("Manage browser preferences, shortcuts, and startup settings.");
+    connect(m_settingsAction, &QAction::triggered, this, &TrayIcon::settingsRequested);
+
+    m_inventoryAction = new QAction("My Inventory", this);
+    m_inventoryAction->setToolTip("Open My Inventory.");
+    connect(m_inventoryAction, &QAction::triggered, this, &TrayIcon::inventoryRequested);
 
     m_checkUpdatesAction = new QAction("Check for Updates", this);
     m_checkUpdatesAction->setToolTip("Check for a newer Godroll.tv Launcher version.");
@@ -159,10 +172,8 @@ TrayIcon::TrayIcon(QObject *parent)
     m_menu->addAction(titleAction);
     m_menu->addAction(m_showAction);
     m_menu->addSeparator();
-    m_menu->addAction(m_startupAction);
-    m_menu->addAction(m_autoRefreshAction);
-    m_menu->addAction(m_preferPwaAction);
-    m_menu->addAction(m_hotkeyAction);
+    m_menu->addAction(m_settingsAction);
+    m_menu->addAction(m_inventoryAction);
     m_menu->addAction(m_checkUpdatesAction);
     m_menu->addSeparator();
     m_menu->addAction(m_exitAction);
@@ -283,6 +294,21 @@ void TrayIcon::showUpdateError(const QString &message)
                             QSystemTrayIcon::Warning, 10000);
 }
 
+void TrayIcon::setAppWindowHotkeyStatus(const QString &shortcut, bool registered)
+{
+    m_appWindowHotkeyAction->setText(registered || shortcut.isEmpty()
+        ? "Change My Inventory shortcut"
+        : "Change My Inventory shortcut (Unavailable)");
+    m_appWindowHotkeyAction->setToolTip(shortcut.isEmpty()
+        ? "Choose a shortcut to open My Inventory. No shortcut is assigned."
+        : QString("%1: Bring My Inventory to the front, or close it when already active.").arg(shortcut));
+}
+
+void TrayIcon::showAppWindowError(const QString &message)
+{
+    m_trayIcon->showMessage("Godroll.tv App Window", message, QSystemTrayIcon::Warning, 7000);
+}
+
 void TrayIcon::setHotkeyValidator(
     const std::function<bool(const QString &, QString &)> &validator)
 {
@@ -301,10 +327,13 @@ void TrayIcon::setBootComplete(bool complete)
     // Show and Exit are recovery controls and must remain usable throughout boot.
     m_showAction->setEnabled(true);
     m_exitAction->setEnabled(true);
+    m_settingsAction->setEnabled(complete);
+    m_inventoryAction->setEnabled(complete);
     m_startupAction->setEnabled(complete);
     m_autoRefreshAction->setEnabled(complete);
     m_preferPwaAction->setEnabled(complete);
     m_hotkeyAction->setEnabled(complete);
+    m_appWindowHotkeyAction->setEnabled(complete);
     m_checkUpdatesAction->setEnabled(complete && !m_updateChecking);
 }
 
@@ -323,6 +352,7 @@ void TrayIcon::setPreferPwaMode(bool enabled)
 void TrayIcon::onStartupToggled(bool checked)
 {
     setStartupEnabled(checked);
+    emit startupEnabledChanged();
 }
 
 void TrayIcon::onChangeHotkeyRequested()
@@ -561,7 +591,7 @@ QString TrayIcon::getExecutablePath() const
 
 void TrayIcon::initializeStartup()
 {
-    QSettings appSettings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings appSettings;
     bool isFirstRun = !appSettings.contains("startupInitialized");
     
     if (isFirstRun) {

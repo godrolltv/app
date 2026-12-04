@@ -26,7 +26,7 @@ permissions:
   contents: write
 
 env:
-  QT_VERSION: '6.8.1'
+  QT_VERSION: '6.10.2'
 
 jobs:
   build:
@@ -112,44 +112,39 @@ jobs:
         version: ${{ env.QT_VERSION }}
         host: 'windows'
         target: 'desktop'
-        arch: 'win64_mingw'
-        modules: 'qtnetworkauth'
-        tools: 'tools_mingw1310'
+        arch: 'win64_msvc2022_64'
+        modules: 'qtnetworkauth qtwebengine qtwebchannel qtpositioning qtserialport qtshadertools'
 
     - name: Configure CMake
       shell: pwsh
       run: |
         New-Item -ItemType Directory -Force -Path build
         cd build
-        cmake .. -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+        cmake .. -G "Visual Studio 17 2022" -A x64
 
     - name: Build
       shell: pwsh
       run: |
         cd build
-        mingw32-make -j4
+        cmake --build . --config Release --parallel 4
 
     - name: Deploy Qt dependencies
       shell: pwsh
       run: |
+        $vsWhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+        $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vsPath) { throw "MSVC deployment tools were not found." }
+        & "$vsPath/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
         cd build
         New-Item -ItemType Directory -Force -Path deploy
-        Copy-Item "GodrollLauncher.exe" -Destination "deploy/"
+        Copy-Item "Release/GodrollLauncher.exe" -Destination "deploy/"
         cd deploy
         windeployqt --release --compiler-runtime --qmldir ../../qml GodrollLauncher.exe
 
     - name: Test
       shell: pwsh
-      run: ctest --test-dir build --output-on-failure
+      run: ctest --test-dir build -C Release --output-on-failure
         
-    - name: Clean unnecessary files
-      shell: pwsh
-      run: |
-        cd build/deploy
-        # Remove unnecessary DLLs to reduce size
-        Remove-Item "opengl32sw.dll" -ErrorAction SilentlyContinue
-        Remove-Item "d3dcompiler_47.dll" -ErrorAction SilentlyContinue
-
     - name: Create ZIP archive
       shell: pwsh
       run: |
@@ -182,8 +177,9 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Update checks now show clear error messages with an option to try again
-          - Weapon refreshes keep your last loaded data when the connection is slow or unavailable
+          - Added My Inventory access with an optional global shortcut
+          - Added an in-app browser for weapons and My Inventory, enabled by default
+          - Added Settings for preferences and keyboard shortcuts
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -209,7 +205,7 @@ jobs:
           ### Launcher & Window
           - Anti-Champion icons show whether a weapon counters Barrier, Overload, or Unstoppable Champions
           - Accelerated Assault icons appear in weapon results
-          - Use `Prefer PWA Mode` in the tray menu to choose between app-style windows and browser tabs
+          - Turn off In-app browser to use your default browser or the optional `Prefer App Mode` setting; hold Ctrl when opening a weapon to use your browser once
           - A startup screen shows boot progress and automatically retries if the launcher cannot start
           - The system tray menu includes a dedicated `Show` action to bring the launcher into view
           - Weapon links open reliably in the user's preferred browser
@@ -221,10 +217,12 @@ jobs:
           - Shows current version in tray tooltip
           - Downloads are verified before installation and the previous version is restored if an update fails
           - The update screen provides clear progress and error feedback
+          - Update checks show clear error messages with an option to try again
           
           ### Auto Refresh
           - Automatically checks for weapon database updates when app comes to foreground
-          - Toggle on/off via "Auto Refresh Weapon List" in system tray menu
+          - Toggle on/off via "Auto Refresh Weapon List" in Settings
+          - Weapon refreshes keep your last loaded data when the connection is slow or unavailable
 
           ### Installation
           1. Download `GodrollLauncher-v${{ steps.new_version.outputs.NEW_VERSION }}.zip`
@@ -232,7 +230,7 @@ jobs:
           3. Run `GodrollLauncher.exe`
           
           ### Keyboard Shortcuts
-          - The global shortcut can be changed from the launcher or system tray
+          - Change launcher and My Inventory shortcuts in Settings; My Inventory has no shortcut assigned by default
 
           | Shortcut | Action |
           |----------|--------|

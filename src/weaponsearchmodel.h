@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QUrl>
+#include <functional>
 
 class WeaponSearchModel : public QAbstractListModel
 {
@@ -16,6 +18,9 @@ class WeaponSearchModel : public QAbstractListModel
     Q_PROPERTY(bool showLatestSeason READ showLatestSeason WRITE setShowLatestSeason NOTIFY showLatestSeasonChanged)
     Q_PROPERTY(bool autoShowLatestSeason READ autoShowLatestSeason WRITE setAutoShowLatestSeason NOTIFY autoShowLatestSeasonChanged)
     Q_PROPERTY(bool openInPWA READ openInPWA WRITE setOpenInPWA NOTIFY openInPWAChanged)
+    Q_PROPERTY(bool inAppBrowser READ inAppBrowser WRITE setInAppBrowser NOTIFY inAppBrowserChanged)
+    Q_PROPERTY(bool customBrowserWindowAvailable READ customWindowAvailable CONSTANT)
+    Q_PROPERTY(bool customBrowserWindow READ customBrowserWindow WRITE setCustomBrowserWindow NOTIFY customBrowserWindowChanged)
     Q_PROPERTY(QStringList activeSourceFilters READ activeSourceFilters NOTIFY activeSourceFiltersChanged)
     Q_PROPERTY(QVariantList activeTraitFilters READ activeTraitFilters NOTIFY activeTraitFiltersChanged)
     Q_PROPERTY(QVariantList activeBreakerFilters READ activeBreakerFilters NOTIFY activeBreakerFiltersChanged)
@@ -68,12 +73,20 @@ public:
 
     bool openInPWA() const { return m_openInPWA; }
     void setOpenInPWA(bool open);
+    bool inAppBrowser() const { return m_inAppBrowser; }
+    void setInAppBrowser(bool enabled);
+    bool customWindowAvailable() const;
+    bool customBrowserWindow() const { return m_customBrowserWindow; }
+    void setCustomBrowserWindow(bool enabled);
 
     QStringList activeSourceFilters() const { return m_activeSourceFilters; }
     QVariantList activeTraitFilters() const { return m_activeTraitFilters; }
     QVariantList activeBreakerFilters() const { return m_activeBreakerFilters; }
 
     void setWeapons(const QJsonArray &weapons);
+    void setAppWindowOpener(std::function<bool(const QUrl &)> opener) { m_appWindowOpener = std::move(opener); }
+    void setBrowserAppOpener(std::function<bool(const QUrl &)> opener) { m_browserAppOpener = std::move(opener); }
+    void openPage(const QUrl &url, bool forceBrowser = false);
 
     Q_INVOKABLE void openWeapon(int index, bool forceBrowser);
     Q_INVOKABLE void clearSearch();
@@ -83,12 +96,16 @@ signals:
     void showLatestSeasonChanged();
     void autoShowLatestSeasonChanged();
     void openInPWAChanged();
+    void inAppBrowserChanged();
+    void customBrowserWindowChanged();
     void activeSourceFiltersChanged();
     void activeTraitFiltersChanged();
     void activeBreakerFiltersChanged();
     void weaponsLoaded();
 
 private:
+    std::function<bool(const QUrl &)> m_appWindowOpener;
+    std::function<bool(const QUrl &)> m_browserAppOpener;
     void filterWeapons();
     
     // Fuse.js-style fuzzy matching functions
@@ -113,7 +130,9 @@ private:
     int m_latestSeason = 0;
     bool m_showLatestSeason = false;
     bool m_autoShowLatestSeason = true;
-    bool m_openInPWA = true;      // Open links in Chrome PWA mode (default: true)
+    bool m_openInPWA = true;      // External Chrome app-mode preference.
+    bool m_inAppBrowser = true;
+    bool m_customBrowserWindow = true;
     QStringList m_activeSourceFilters;  // Currently active source filter display names
     QVariantList m_activeTraitFilters;  // Currently active trait filters [{name: "Firefly", column: 3}, ...]
     QVariantList m_activeBreakerFilters; // Active -b filters using centralized presentation data

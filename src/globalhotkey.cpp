@@ -1,7 +1,13 @@
 #include "globalhotkey.h"
 #include <QCoreApplication>
 #include <QDebug>
-#include <QSettings>
+#include "launchersettings.h"
+#include <QList>
+#include <QPointer>
+
+namespace {
+QList<GlobalHotkey *> shortcutInstances;
+}
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -13,35 +19,48 @@ static GlobalHotkey* s_instance = nullptr;
 #endif
 
 GlobalHotkey::GlobalHotkey(QObject *parent)
+    : GlobalHotkey("globalShortcut", "Alt+G", false, parent)
+{
+}
+
+GlobalHotkey::GlobalHotkey(const QString &settingsKey, const QString &defaultShortcut,
+                         bool allowModifiedTab, QObject *parent)
     : QObject(parent)
+    , m_settingsKey(settingsKey)
+    , m_allowModifiedTab(allowModifiedTab)
 #ifdef Q_OS_WIN
-    , m_hotkeyId(1)
+    , m_hotkeyId([] { static int nextId = 1; return nextId++; }())
 #endif
 #ifdef Q_OS_MAC
     , m_hotkeyRef(nullptr)
 #endif
 {
+    shortcutInstances.append(this);
     QCoreApplication::instance()->installNativeEventFilter(this);
     
 #ifdef Q_OS_MAC
+    if (m_settingsKey == "globalShortcut") {
     s_instance = this;
     // Register default hotkey: Cmd + G
     // kVK_ANSI_G = 0x05, cmdKey = 0x0100
     m_shortcutText = "Cmd+G";
     setRegistered(registerHotkey(0x05, cmdKey));
+    }
 #endif
     
-    // Register default hotkey: Alt + G (0x47 is 'G' key)
+    // Empty defaults represent optional, unassigned shortcuts.
 #ifdef Q_OS_WIN
-    QSettings settings("Godroll.tv", "GodrollLauncher");
-    QString savedShortcut = settings.value("globalShortcut", "Alt+G").toString();
+    LauncherSettings settings;
+    QString savedShortcut = settings.value(m_settingsKey, defaultShortcut).toString();
     QKeySequence sequence(savedShortcut, QKeySequence::PortableText);
     if (sequence.isEmpty()) {
-        sequence = QKeySequence("Alt+G", QKeySequence::PortableText);
+        sequence = QKeySequence(defaultShortcut, QKeySequence::PortableText);
     }
     m_shortcutText = sequence.toString(QKeySequence::NativeText);
+    if (sequence.isEmpty())
+        return;
     if (!registerSequence(sequence)) {
-        m_lastErrorMessage = QString("%1 is unavailable. Another app or Windows may already be using it. Choose a different shortcut from the tray menu.")
+        m_lastErrorMessage = QString("%1 is unavailable. Another app or Windows may already be using it. Choose a different shortcut in Settings.")
                                  .arg(m_shortcutText);
     }
 #endif
@@ -49,10 +68,12 @@ GlobalHotkey::GlobalHotkey(QObject *parent)
 
 GlobalHotkey::~GlobalHotkey()
 {
+    shortcutInstances.removeAll(this);
     unregisterHotkey();
     QCoreApplication::instance()->removeNativeEventFilter(this);
 #ifdef Q_OS_MAC
-    s_instance = nullptr;
+    if (s_instance == this)
+        s_instance = nullptr;
 #endif
 }
 
@@ -65,7 +86,7 @@ OSStatus GlobalHotkey::hotkeyHandler(EventHandlerCallRef nextHandler, EventRef e
     
     if (s_instance) {
         qDebug() << "Hotkey pressed! (macOS)";
-        QMetaObject::invokeMethod(s_instance, "activated", Qt::QueuedConnection);
+        s_instance->queueActivation();
     }
     return noErr;
 }
@@ -134,6 +155,23 @@ void GlobalHotkey::unregisterHotkey()
     setRegistered(false);
 }
 
+void GlobalHotkey::queueActivation()
+{
+    if (m_activationPending || !m_registered || m_captureSuspended || m_settingsFocusSuspended)
+        return;
+
+    // Return from the OS hotkey callback before initializing Chromium. Keep
+    // the guard during delivery too: WebEngine can pump a nested event loop.
+    m_activationPending = true;
+    QMetaObject::invokeMethod(this, [this]() {
+        QPointer<GlobalHotkey> alive(this);
+        if (m_registered && !m_captureSuspended && !m_settingsFocusSuspended)
+            emit activated();
+        if (alive)
+            m_activationPending = false;
+    }, Qt::QueuedConnection);
+}
+
 void GlobalHotkey::setRegistered(bool registered)
 {
     if (m_registered == registered)
@@ -160,7 +198,8 @@ bool GlobalHotkey::validateShortcut(const QString &shortcut, QString &message) c
                           (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9);
     bool isFunctionKey = qtKey >= Qt::Key_F1 && qtKey <= Qt::Key_F24;
 
-    if (qtKey == Qt::Key_Tab || qtKey == Qt::Key_Backtab) {
+    if ((qtKey == Qt::Key_Tab || qtKey == Qt::Key_Backtab) &&
+        !(m_allowModifiedTab && hasModifier)) {
         message = "Tab is reserved for navigation. Choose another shortcut.";
         return false;
     }
@@ -183,6 +222,18 @@ bool GlobalHotkey::validateShortcut(const QString &shortcut, QString &message) c
     if (!sequenceToNative(sequence, key, nativeModifiers)) {
         message = "This key combination is not supported. Choose another shortcut.";
         return false;
+    }
+
+    for (const auto *other : shortcutInstances) {
+        if (other == this)
+            continue;
+        UINT otherKey = 0, otherModifiers = 0;
+        if (other->sequenceToNative(QKeySequence(other->shortcutText(), QKeySequence::NativeText),
+                                    otherKey, otherModifiers) &&
+            key == otherKey && nativeModifiers == otherModifiers) {
+            message = "This shortcut is assigned to another Godroll.tv action. Choose another one.";
+            return false;
+        }
     }
 
     QKeySequence currentSequence(m_shortcutText, QKeySequence::NativeText);
@@ -220,7 +271,7 @@ QVariantMap GlobalHotkey::validateShortcutForUi(const QString &shortcut) const
 
 QString GlobalHotkey::shortcutFromKey(int key, int modifiers) const
 {
-    const auto qtKey = static_cast<Qt::Key>(key);
+    const auto qtKey = static_cast<Qt::Key>(key == Qt::Key_Backtab ? Qt::Key_Tab : key);
     if (qtKey == Qt::Key_Control || qtKey == Qt::Key_Shift ||
         qtKey == Qt::Key_Alt || qtKey == Qt::Key_Meta ||
         qtKey == Qt::Key_AltGr || qtKey == Qt::Key_unknown) {
@@ -258,15 +309,21 @@ bool GlobalHotkey::setShortcut(const QString &shortcut)
         QString message = m_lastErrorMessage;
         if (hadWorkingShortcut && !previousSequence.isEmpty()) {
             registerSequence(previousSequence);
+            if (m_captureSuspended || m_settingsFocusSuspended)
+                UnregisterHotKey(nullptr, m_hotkeyId);
         }
         emit registrationFailed(message);
         return false;
     }
 
     m_shortcutText = requestedText;
+    if (m_captureSuspended || m_settingsFocusSuspended) {
+        UnregisterHotKey(nullptr, m_hotkeyId);
+        m_wasRegisteredBeforeSuspension = true;
+    }
     m_lastErrorMessage.clear();
-    QSettings settings("Godroll.tv", "GodrollLauncher");
-    settings.setValue("globalShortcut", sequence.toString(QKeySequence::PortableText));
+    LauncherSettings settings;
+    settings.setValue(m_settingsKey, sequence.toString(QKeySequence::PortableText));
     emit shortcutChanged();
     return true;
 #else
@@ -278,30 +335,38 @@ bool GlobalHotkey::setShortcut(const QString &shortcut)
 
 void GlobalHotkey::suspendForShortcutCapture()
 {
-#ifdef Q_OS_WIN
-    if (m_captureSuspended)
-        return;
-
-    m_captureSuspended = true;
-    m_wasRegisteredBeforeCapture = m_registered;
-    if (m_wasRegisteredBeforeCapture) {
-        // Keep the public registration state stable while the editor is open,
-        // but release the native binding so it cannot consume the keys being captured.
-        UnregisterHotKey(nullptr, m_hotkeyId);
-    }
-#endif
+    setSuspension(m_captureSuspended, true);
 }
 
 void GlobalHotkey::resumeAfterShortcutCapture()
 {
-#ifdef Q_OS_WIN
-    if (!m_captureSuspended)
+    setSuspension(m_captureSuspended, false);
+}
+
+void GlobalHotkey::setSettingsFocusSuspended(bool suspended)
+{
+    setSuspension(m_settingsFocusSuspended, suspended);
+}
+
+void GlobalHotkey::setSuspension(bool &reason, bool suspended)
+{
+    if (reason == suspended)
         return;
+    const bool wasSuspended = m_captureSuspended || m_settingsFocusSuspended;
+    reason = suspended;
+    const bool isSuspended = m_captureSuspended || m_settingsFocusSuspended;
+    if (wasSuspended == isSuspended)
+        return;
+#ifdef Q_OS_WIN
+    if (isSuspended) {
+        m_wasRegisteredBeforeSuspension = m_registered;
+        if (m_registered)
+            UnregisterHotKey(nullptr, m_hotkeyId);
+        return;
+    }
 
-    const bool shouldRestore = m_wasRegisteredBeforeCapture;
-    m_captureSuspended = false;
-    m_wasRegisteredBeforeCapture = false;
-
+    const bool shouldRestore = m_wasRegisteredBeforeSuspension;
+    m_wasRegisteredBeforeSuspension = false;
     if (!shouldRestore)
         return;
 
@@ -360,7 +425,8 @@ bool GlobalHotkey::sequenceToNative(const QKeySequence &sequence, UINT &key, UIN
     } else {
         switch (qtKey) {
         case Qt::Key_Space: key = VK_SPACE; break;
-        case Qt::Key_Tab: key = VK_TAB; break;
+        case Qt::Key_Tab:
+        case Qt::Key_Backtab: key = VK_TAB; break;
         case Qt::Key_Backspace: key = VK_BACK; break;
         case Qt::Key_Return:
         case Qt::Key_Enter: key = VK_RETURN; break;
@@ -403,10 +469,10 @@ bool GlobalHotkey::nativeEventFilter(const QByteArray &eventType, void *message,
         
         if (msg->message == WM_HOTKEY) {
             if (msg->wParam == m_hotkeyId) {
-                if (m_captureSuspended)
+                if (m_captureSuspended || m_settingsFocusSuspended)
                     return true;
                 qDebug() << "Hotkey pressed!";
-                emit activated();
+                queueActivation();
                 return true;
             }
         }

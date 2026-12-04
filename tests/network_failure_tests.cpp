@@ -1,7 +1,7 @@
 #include <QtTest>
 #include <QQueue>
 #include <QTemporaryDir>
-#include <QSettings>
+#include "launchersettings.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <cstring>
@@ -84,12 +84,15 @@ static QByteArray release() {
 class NetworkFailureTests : public QObject {
     Q_OBJECT
 private slots:
-    void initTestCase() {
-        QVERIFY(m_settings.isValid());
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+    void init() {
+        LauncherSettings settings;
+        QCOMPARE(settings.format(), QSettings::IniFormat);
+        QCOMPARE(settings.fileName(), isolatedLauncherSettingsPath());
+        QVERIFY(!settings.fallbacksEnabled());
+        settings.clear();
+        settings.sync();
+        QCOMPARE(settings.status(), QSettings::NoError);
     }
-    void init() { QSettings("Godroll.tv", "GodrollLauncher").clear(); }
 
     void updateErrors_data() {
         QTest::addColumn<int>("status");
@@ -247,8 +250,6 @@ private slots:
         QCOMPARE(oldCallbacks, 0);
         QCOMPARE(currentCallbacks, 1);
     }
-private:
-    QTemporaryDir m_settings;
 };
 
 QTEST_GUILESS_MAIN(NetworkFailureTests)

@@ -3,7 +3,7 @@
 A desktop launcher for quick Destiny 2 weapon search on [Godroll.tv](https://godroll.tv). Built with Qt 6 and QML.
 
 ![Platform](https://img.shields.io/badge/Platform-Windows-blue)
-![Qt](https://img.shields.io/badge/Qt-6.10+-green)
+![Qt](https://img.shields.io/badge/Qt-6.10.2+-green)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 <div align="center">
@@ -44,12 +44,17 @@ Common community shorthand is supported for trait search:
 
 ### Keyboard Shortcuts
 - **`Alt + G`** - Toggle launcher (works globally)
+- **My Inventory** - No shortcut assigned by default; choose one in Settings. With In-app browser enabled, it brings the inventory window to the foreground or hides it if already active
+- **`Alt + F4` / `Ctrl + W`** - Close the app window
 - **`↑` / `↓`** - Navigate results
 - **`Enter`** - Open selected weapon on Godroll.tv
 - **`Ctrl + Enter` / `Ctrl + click`** - Open in the normal browser instead of app mode
 - **`Middle-click`** - Open weapon without closing launcher
 - **`ESC`** - Close launcher or clear search
-- **`F5`** - Reload weapon data
+- **`F5`** - Reload weapon data in the launcher; reload the page in an app window
+- **`Ctrl + R`** (`Cmd + R` on macOS) - Reload the app window's page
+- **`Ctrl + Shift + R`** (`Cmd + Shift + R`), **`Ctrl + F5`**, **`Shift + F5`** - Reload the app window's page without using its cache
+- **`Shift + R`** - Also reload without cache when not typing in a text field
 
 ### Interface
 - Weapon icons with damage type and ammo indicators
@@ -75,21 +80,33 @@ Common community shorthand is supported for trait search:
 2. Download the latest `GodrollLauncher-vX.X.X.zip`
 3. Extract to your preferred location
 4. Run `GodrollLauncher.exe`
-5. (Optional) Right-click system tray icon to enable "Start with Windows"
+5. (Optional) Open Settings from the system tray menu and enable "Start at Login"
 
 ### Build from Source
 
-Requirements: Qt 6.10+ with MinGW, CMake 3.16+
+Requirements: Qt 6.10.2+ for MSVC 2022 with Qt WebEngine, WebChannel, Positioning and Shader Tools; Visual Studio 2022 C++ tools; CMake 3.16+. Qt WebEngine is not supported by the MinGW build. Qt 6.10.2 includes the GPU initialization crash fix required by the embedded browser (QTBUG-142720).
 
 ```bash
 mkdir build
 cd build
-cmake -G "MinGW Makefiles" -DCMAKE_PREFIX_PATH=C:/Qt/6.10.1/mingw_64 ..
+cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/6.10.2/msvc2022_64 ..
 cmake --build . --config Release
-./GodrollLauncher.exe
+ctest -C Release --output-on-failure
+C:/Qt/6.10.2/msvc2022_64/bin/windeployqt --release --compiler-runtime --qmldir ../qml Release/GodrollLauncher.exe
+./Release/GodrollLauncher.exe
 ```
 
+Browser window open/close tests are disabled by default. To run those interactive scenarios explicitly, set `GODROLL_TEST_WINDOW_LIFECYCLE=1` for the test process. Non-interactive regression checks remain enabled.
+
 ## Usage
+
+**In-app browser** is enabled by default in Settings and uses bundled Qt WebEngine. Turn it off to use your default browser. **Prefer App Mode** then becomes available: when enabled and Chrome is your default browser, links open in a separate Chrome app window. Its saved preference is preserved while In-app browser is enabled. Ctrl opens a weapon in your default browser once, regardless of these settings. The embedded browser has its own persistent login session, separate from Chrome. Sign-in providers may impose restrictions on embedded browsers, so test your account's login flow before relying on this mode.
+
+Weapons reuse one dedicated window; My Inventory reuses a separate window. Both share the same login session, but navigating or closing one does not replace or close the other.
+
+When In-app browser is enabled, it prepares silently in the background. Browser windows use native window controls, show the page title, and remember their size and position. If you open the browser before it is ready, a preparation screen appears.
+
+Bungie and the allowed PlayStation, Xbox, Steam, Twitch, and Epic sign-in routes open inside the app. Other external links open in your default browser. The in-app login session is separate from your default browser, and provider-specific sign-in restrictions may still apply.
 
 ### Search Examples
 
@@ -178,7 +195,8 @@ arc special           → Arc Special weapons
 ### System Tray
 - Left-click to show/hide launcher
 - Right-click for launcher controls with short hover descriptions
-- Use **Prefer PWA Mode** to permanently choose app-style windows or the normal browser
+- **Show**, **Settings**, **Check for Updates**, and **Exit** are available directly
+- Settings opens over the launcher, with General and Shortcuts tabs. Browser, startup, and refresh preferences save automatically
 
 ## Troubleshooting
 

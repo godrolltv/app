@@ -3,7 +3,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QDesktopServices>
-#include <QSettings>
+#include "launchersettings.h"
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
@@ -31,7 +31,7 @@ UpdateChecker::UpdateChecker(QObject *parent, QNetworkAccessManager *networkMana
     , m_currentVersion(QCoreApplication::applicationVersion())
 {
     // Load last check time from settings
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     m_lastCheckTime = settings.value("lastUpdateCheckTime", 0).toLongLong();
     
     // Check if we just updated from a previous version
@@ -60,7 +60,7 @@ void UpdateChecker::checkForUpdates()
     
     // Update last check time
     m_lastCheckTime = QDateTime::currentSecsSinceEpoch();
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     settings.setValue("lastUpdateCheckTime", m_lastCheckTime);
     
     const QString apiUrl = UPDATE_API_URL;
@@ -306,14 +306,14 @@ void UpdateChecker::openDownloadPage()
 
 void UpdateChecker::skipVersion(const QString &version)
 {
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     settings.setValue("skippedVersion", version);
     qDebug() << "Skipped version:" << version;
 }
 
 bool UpdateChecker::isVersionSkipped(const QString &version)
 {
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     QString skipped = settings.value("skippedVersion", "").toString();
     return skipped == version;
 }
@@ -617,7 +617,7 @@ void UpdateChecker::launchInstallerAndQuit(const QString &installerPath)
 
 void UpdateChecker::clearUpdateNotification()
 {
-    QSettings settings("Godroll.tv", "GodrollLauncher");
+    LauncherSettings settings;
     settings.remove("updatedToVersion");
     m_updatedToVersion.clear();
     emit updatedToVersionChanged();
@@ -660,7 +660,7 @@ void UpdateChecker::onExtractionFinished()
     if (success) {
         // The external updater is now the sole owner of replacement and restart.
         // It waits for this exact PID to exit before touching application files.
-        QSettings settings("Godroll.tv", "GodrollLauncher");
+        LauncherSettings settings;
         settings.setValue("updatedToVersion", m_latestVersion);
         setStatusText("Restarting...");
         QCoreApplication::quit();

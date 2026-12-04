@@ -5,7 +5,8 @@ import QtQuick.Layouts
 Window {
     id: root
     width: 700
-    height: searchWindowComponent.height + 20  // Dynamic height based on content
+    height: Math.max(searchWindowComponent.height + 20,
+        settingsDialog.visible ? settingsDialog.height + 40 : 0)
     visible: false  // Show after the window has completed initialization
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
     color: "transparent"
@@ -27,7 +28,9 @@ Window {
     
     // Track if update dialog is shown
     property bool updateDialogShown: false
-    property bool blockingModalVisible: updateDialog.visible || updateErrorDialog.visible || shortcutDialog.visible
+    property bool browserPreparingVisible: false
+    property bool blockingModalVisible: browserPreparingVisible || updateDialog.visible || updateErrorDialog.visible || shortcutDialog.visible || settingsDialog.visible
+    property Item shortcutTrigger: null
     
     // Track if this is a manual update check (should always show dialog)
     property bool manualUpdateCheck: false
@@ -213,6 +216,16 @@ Window {
 
     Connections {
         target: trayIcon
+        function onSettingsRequested() {
+            if (!root.bootComplete)
+                return
+            if (root.blockingModalVisible) {
+                root.forceShowWindow()
+                return
+            }
+            root.forceShowWindow()
+            settingsDialog.openDialog()
+        }
         function onShowHideRequested() {
             if (root.bootComplete)
                 toggleWindow()
@@ -238,6 +251,12 @@ Window {
                 return
             root.forceShowWindow()
             Qt.callLater(function() { shortcutDialog.openDialog(false) })
+        }
+        function onAppWindowHotkeyEditorRequested() {
+            if (!root.bootComplete)
+                return
+            root.forceShowWindow()
+            Qt.callLater(function() { shortcutDialog.openDialog(!appWindowHotkey.registered, true) })
         }
         function onCheckForUpdatesRequested() {
             // Show window first if hidden
@@ -283,6 +302,8 @@ Window {
                 shortcutDialog.focusInput()
             else if (updateErrorDialog.visible)
                 updateErrorDialog.focusPrimaryAction()
+            else if (settingsDialog.visible)
+                settingsDialog.focusCurrentPage()
             else
                 searchWindowComponent.refocusOnly()
         })
@@ -323,6 +344,7 @@ Window {
         anchors.centerIn: parent
         isLoading: root.isLoading
         loadingMessage: root.loadingMessage
+        enabled: !root.blockingModalVisible && !updateSuccessNotification.visible
         onClose: {
             // ESC triggers reset + hide with animation
             root.hideWindow(true)
@@ -332,14 +354,17 @@ Window {
             root.ignoreFocusLoss = true
             refocusTimer.restart()
         }
-        onChangeShortcutRequested: shortcutDialog.openDialog(!hotkey.registered)
+        onChangeShortcutRequested: {
+            root.shortcutTrigger = null
+            shortcutDialog.openDialog(!hotkey.registered)
+        }
     }
     
     // Update Dialog overlay - blocks mouse events when dialog is visible
     Rectangle {
         id: updateDialogOverlay
         anchors.fill: parent
-        color: "transparent"
+        color: settingsDialog.visible || shortcutDialog.visible ? "#99000000" : "transparent"
         visible: root.blockingModalVisible || updateSuccessNotification.visible
         z: 99
         
@@ -357,7 +382,7 @@ Window {
     UpdateErrorDialog {
         id: updateErrorDialog
         anchors.centerIn: parent
-        z: 101
+        z: 104
         onRetryRequested: {
             root.updateDialogShown = false
             root.manualUpdateCheck = true
@@ -365,7 +390,10 @@ Window {
         }
         onRejected: {
             root.manualUpdateCheck = false
-            searchWindowComponent.focusSearchInput()
+            if (settingsDialog.visible)
+                settingsDialog.focusCurrentPage()
+            else
+                searchWindowComponent.refocusOnly()
         }
     }
 
@@ -373,7 +401,7 @@ Window {
     UpdateDialog {
         id: updateDialog
         anchors.centerIn: parent
-        z: 100
+        z: 103
         
         onAccepted: {
             console.log("Update download started")
@@ -387,11 +415,38 @@ Window {
         }
     }
 
+    SettingsDialog {
+        id: settingsDialog
+        anchors.centerIn: parent
+        z: 100
+        enabled: !shortcutDialog.visible && !updateDialog.visible && !updateErrorDialog.visible
+        onEditShortcutRequested: function(inventory, trigger) {
+            root.shortcutTrigger = trigger
+            shortcutDialog.openDialog(false, inventory)
+        }
+        onClosed: searchWindowComponent.refocusOnly()
+    }
+
+    Rectangle {
+        anchors.fill: settingsDialog
+        radius: settingsDialog.radius
+        color: "#99000000"
+        visible: settingsDialog.visible && shortcutDialog.visible
+        z: 101
+        MouseArea { anchors.fill: parent }
+    }
+
     ShortcutDialog {
         id: shortcutDialog
         anchors.centerIn: parent
-        z: 100
-        onClosed: searchWindowComponent.refocusOnly()
+        z: 102
+        onClosed: {
+            if (root.shortcutTrigger && root.shortcutTrigger.visible)
+                root.shortcutTrigger.forceActiveFocus()
+            else
+                searchWindowComponent.refocusOnly()
+            root.shortcutTrigger = null
+        }
     }
     
     // Update Success Notification - shows after app is updated

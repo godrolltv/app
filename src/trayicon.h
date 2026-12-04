@@ -15,6 +15,7 @@ class QLabel;
 class TrayIcon : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool startupEnabled READ startupEnabled WRITE setStartupEnabledFromUi NOTIFY startupEnabledChanged)
 
 public:
     explicit TrayIcon(QObject *parent = nullptr);
@@ -23,6 +24,8 @@ public:
     void show();
     void hide();
     void setHotkeyStatus(const QString &shortcut, bool registered);
+    void setAppWindowHotkeyStatus(const QString &shortcut, bool registered);
+    void showAppWindowError(const QString &message);
     void showHotkeyError(const QString &message);
     void showUpdateError(const QString &message);
     void setHotkeyValidator(const std::function<bool(const QString &, QString &)> &validator);
@@ -31,16 +34,22 @@ public:
     void setUpdateChecking(bool checking);
     void setPreferPwaMode(bool enabled);
     bool isBootComplete() const { return m_bootComplete; }
+    bool startupEnabled() const { return m_startupAction->isChecked(); }
+    void setStartupEnabledFromUi(bool enabled) { m_startupAction->setChecked(enabled); }
 
 signals:
     void showHideRequested();
     void forceShowRequested();
     void exitRequested();
     void checkForUpdatesRequested();
+    void settingsRequested();
+    void inventoryRequested();
+    void startupEnabledChanged();
     void autoRefreshToggled(bool checked);
     void preferPwaModeToggled(bool checked);
     void hotkeyChangeRequested(const QString &shortcut);
     void hotkeyEditorRequested();
+    void appWindowHotkeyEditorRequested();
     void hotkeyEditingStarted();
     void hotkeyEditingFinished();
 
@@ -59,10 +68,13 @@ private:
     QSystemTrayIcon *m_trayIcon;
     QMenu *m_menu;
     QAction *m_showAction;
+    QAction *m_settingsAction;
+    QAction *m_inventoryAction;
     QAction *m_startupAction;
     QAction *m_autoRefreshAction;
     QAction *m_preferPwaAction;
     QAction *m_hotkeyAction;
+    QAction *m_appWindowHotkeyAction;
     QAction *m_checkUpdatesAction;
     QAction *m_exitAction;
     QTimer *m_tooltipTimer;
