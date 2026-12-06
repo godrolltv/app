@@ -312,7 +312,14 @@ public:
             row->addSpacing(16); // Never let the final tab touch Close all.
             auto *closeAll = createBrowserCloseAllButton(strip);
             closeAll->setVisible(!m_customWindow || m_headerHidden);
-            row->addWidget(closeAll);
+            auto *closeColumn = new QVBoxLayout;
+            // Tabs are painted with a 3 px top inset; align to their visible body.
+            closeColumn->setContentsMargins(0, 3, 0, 0);
+            closeColumn->setSpacing(0);
+            closeColumn->addStretch();
+            closeColumn->addWidget(closeAll);
+            closeColumn->addStretch();
+            row->addLayout(closeColumn);
             connect(closeAll, &QAbstractButton::clicked, this, [this]() { closeAllTabs(); });
             auto *closeWeapons = new QShortcut(QKeySequence("Ctrl+Shift+W"), this);
             closeWeapons->setObjectName("browserCloseWeaponTabs");
@@ -1008,9 +1015,11 @@ protected:
                 const LONG verticalMargin = qRound(qMin<qreal>(m_verticalMargin,
                     qMax<qreal>(0, (monitor.rcMonitor.bottom - monitor.rcMonitor.top) / devicePixelRatioF() - minimumHeight()) / 2) * devicePixelRatioF());
                 // Tool windows use the entire monitor, including the taskbar area.
-                limits->ptMaxPosition = {margin, verticalMargin};
+                const LONG tabAllowance = qMin(verticalMargin,
+                    LONG(qRound(maximizedTabAllowance() * devicePixelRatioF())));
+                limits->ptMaxPosition = {margin, verticalMargin - tabAllowance};
                 limits->ptMaxSize = {monitor.rcMonitor.right - monitor.rcMonitor.left - 2 * margin,
-                                     monitor.rcMonitor.bottom - monitor.rcMonitor.top - 2 * verticalMargin};
+                                     monitor.rcMonitor.bottom - monitor.rcMonitor.top - 2 * verticalMargin + tabAllowance};
                 limits->ptMinTrackSize = {qRound(minimumWidth() * devicePixelRatioF()),
                                           qRound(minimumHeight() * devicePixelRatioF())};
                 *result = 0;
@@ -1398,11 +1407,18 @@ private:
         }
     }
 
+    int maximizedTabAllowance() const {
+        return m_customWindow && m_tabStrip ? qMax(0, m_tabStrip->sizeHint().height() / 2) : 0;
+    }
+
     QRect maximizedWindowBounds() const {
         const QRect bounds = screen()->geometry();
         const int margin = qMin(m_windowMargin, qMax(0, (bounds.width() - minimumWidth()) / 2));
         const int verticalMargin = qMin(m_verticalMargin, qMax(0, (bounds.height() - minimumHeight()) / 2));
-        return bounds.adjusted(margin, verticalMargin, -margin, -verticalMargin);
+        // Let tabs occupy the upper margin without moving the bottom edge or
+        // placing controls outside the monitor when the margin is smaller.
+        const int topMargin = qMax(0, verticalMargin - maximizedTabAllowance());
+        return bounds.adjusted(margin, topMargin, -margin, -verticalMargin);
     }
 
     BrowserView *m_view;

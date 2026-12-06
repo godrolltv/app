@@ -772,6 +772,30 @@ private slots:
         QCOMPARE(window->findChild<QWebEngineView *>()->page()->profile(), profile);
     }
 
+    void customTabsUseUpperMarginWithoutLeavingScreen() {
+        LauncherSettings().setValue("customBrowserWindow", true);
+        LauncherSettings().setValue("hideBrowserHeader", true);
+        LauncherSettings().setValue("browserWindowHorizontalMargin", 24);
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        QVERIFY(backends.tabs->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        auto *strip = window->findChild<QWidget *>("browserTabStrip");
+        QVERIFY(strip);
+        const int tabHeight = strip->sizeHint().height();
+        QVERIFY(tabHeight > 0);
+        for (const int margin : {64, 16, 0}) {
+            LauncherSettings().setValue("browserWindowVerticalMargin", margin);
+            backends.tabs->refreshAppearance();
+            const QRect screen = window->screen()->geometry();
+            QCOMPARE(window->geometry(), screen.adjusted(24, qMax(0, margin - tabHeight / 2), -24, -margin));
+            QVERIFY(screen.contains(window->geometry()));
+            QVERIFY(!window->isVisible());
+        }
+    }
+
     void appearanceRefreshKeepsViewAndRoundsMaximizedWindow() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
         QVERIFY(backend->ensureWindow());
