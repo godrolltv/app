@@ -22,6 +22,8 @@ public:
     virtual bool recreateWindow() { return true; }
     virtual void refreshAppearance() {}
     virtual bool showExistingToolWindowWithoutActivation() { return false; }
+    virtual void openTab(const QUrl &url, bool inventory) { Q_UNUSED(inventory); navigate(url); }
+    virtual bool inventoryTabActive() const { return false; }
 };
 
 class AppWindowController : public QObject {

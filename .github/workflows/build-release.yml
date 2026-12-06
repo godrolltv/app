@@ -184,9 +184,7 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Added Custom Window mode for Godroll.tv Browser
-          - Added adjustable browser margins, opacity, and an option to hide the title bar
-          - Updated Settings with a dedicated Browser tab
+          - Added optional tabbed browsing for weapons and My Inventory, with draggable tabs and keyboard shortcuts
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -212,7 +210,9 @@ jobs:
           ### Launcher & Window
           - My Inventory is available from the tray menu and an optional global shortcut
           - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
-          - Settings includes preferences and configurable keyboard shortcuts
+          - Optional Custom Window mode is available for Godroll.tv Browser
+          - Browser margins and opacity are adjustable, with an option to hide the title bar
+          - Settings includes preferences, a dedicated Browser tab, and configurable keyboard shortcuts
           - Anti-Champion icons show whether a weapon counters Barrier, Overload, or Unstoppable Champions
           - Accelerated Assault icons appear in weapon results
           - Turn off Godroll.tv Browser to use your default browser or the optional `Prefer App Mode` setting; hold Ctrl when opening a weapon to use your browser once

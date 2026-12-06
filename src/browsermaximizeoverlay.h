@@ -53,7 +53,7 @@ protected:
         painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
         const QRectF destination(m_frame.translated(-geometry().topLeft()));
         QPainterPath outline;
-        outline.addRoundedRect(destination, 8, 8);
+        outline.addRoundedRect(destination, 4, 4);
         painter.setClipPath(outline);
         painter.setOpacity(m_snapshotOpacity);
         painter.drawPixmap(destination.topLeft(), m_snapshot);

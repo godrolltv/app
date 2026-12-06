@@ -302,6 +302,14 @@ Item {
                     checked: searchModel.hideBrowserHeader
                     onToggled: searchModel.hideBrowserHeader = checked
                 }
+                SettingSwitch {
+                    objectName: "useBrowserTabsSwitch"
+                    visible: settingsWindow.browser && searchModel.inAppBrowser
+                    text: "Use Tabs"
+                        description: "Open each weapon in a new tab. Keep My Inventory first and switch tabs with Ctrl+1–0."
+                    checked: searchModel.useBrowserTabs
+                    onToggled: searchModel.useBrowserTabs = checked
+                }
                 ColumnLayout {
                     visible: settingsWindow.browser && searchModel.inAppBrowser && searchModel.customBrowserWindow
                     Layout.fillWidth: true

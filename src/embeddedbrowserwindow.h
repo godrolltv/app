@@ -20,6 +20,7 @@ std::unique_ptr<AppWindowBackend> createEmbeddedBrowserBackend(BrowserNavigation
 struct EmbeddedBrowserBackends {
     std::unique_ptr<AppWindowBackend> weapons;
     std::unique_ptr<AppWindowBackend> inventory;
+    std::unique_ptr<AppWindowBackend> tabs;
 };
 
 // Separate windows, one persistent login/cookie profile.

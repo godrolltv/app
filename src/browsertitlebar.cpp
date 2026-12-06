@@ -132,6 +132,17 @@ QWidget *createBrowserCloseButton(QWidget *owner) {
     return button;
 }
 
+QAbstractButton *createBrowserCloseAllButton(QWidget *parent) {
+    auto *button = new WindowButton(WindowButton::Close, false, parent);
+    button->setObjectName("browserCloseAllTabs");
+    button->setProperty("floatingClose", true);
+    button->setFixedSize(28, 28);
+    button->setAccessibleName("Close all tabs");
+    // Qt's tooltip placement keeps the popup inside the current screen.
+    button->setToolTip("Close all tabs");
+    return button;
+}
+
 BrowserTitleBar::ControlPlacement BrowserTitleBar::platformPlacement() {
 #ifdef Q_OS_MACOS
     return ControlPlacement::MacLeft;
@@ -188,7 +199,10 @@ BrowserTitleBar::BrowserTitleBar(QWidget *window, ControlPlacement placement)
     m_controls->adjustSize();
     connect(minimize, &QAbstractButton::clicked, window, &QWidget::showMinimized);
     connect(maximize, &QAbstractButton::clicked, this, &BrowserTitleBar::toggleMaximized);
-    connect(close, &QAbstractButton::clicked, window, &QWidget::close);
+    connect(close, &QAbstractButton::clicked, this, [this]() {
+        if (m_closeHandler) m_closeHandler();
+        else m_owner->close();
+    });
     window->installEventFilter(this);
 }
 
@@ -202,6 +216,19 @@ void BrowserTitleBar::resizeEvent(QResizeEvent *event) {
 void BrowserTitleBar::setPageTitle(const QString &title) {
     m_title = title.trimmed().isEmpty() ? QStringLiteral("Godroll.tv") : title.trimmed();
     updateBrand();
+}
+
+void BrowserTitleBar::setCloseButtonVisible(bool visible) {
+    m_controls->findChild<QWidget *>("browserClose")->setVisible(visible);
+    m_controls->adjustSize();
+    updateBrand();
+}
+
+void BrowserTitleBar::setCloseHandler(std::function<void()> handler, const QString &label) {
+    m_closeHandler = std::move(handler);
+    auto *close = m_controls->findChild<QWidget *>("browserClose");
+    close->setToolTip(label);
+    close->setAccessibleName(label);
 }
 
 void BrowserTitleBar::updateBrand() {

@@ -131,6 +131,19 @@ private slots:
         QVERIFY(window->grabWindow().save(output));
     }
 
+    void browserTabsPreferencePersists() {
+        WeaponSearchModel model;
+        QVERIFY(!model.useBrowserTabs());
+        QSignalSpy changed(&model, &WeaponSearchModel::useBrowserTabsChanged);
+        model.setUseBrowserTabs(true);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(WeaponSearchModel().useBrowserTabs());
+        model.setUseBrowserTabs(true);
+        QCOMPARE(changed.count(), 1);
+        model.setUseBrowserTabs(false);
+        QVERIFY(!WeaponSearchModel().useBrowserTabs());
+    }
+
     void preferencesDefaultOnAndPersistIndependently() {
         WeaponSearchModel first;
         QVERIFY(first.inAppBrowser());

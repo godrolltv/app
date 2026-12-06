@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QCloseEvent>
+#include <QTabBar>
 #include <QApplication>
 #include <QStandardPaths>
 #include <QLabel>
@@ -11,6 +12,8 @@
 #include <QWebEngineProfile>
 #include <QWebEngineView>
 #include <QWebEngineSettings>
+#include <QWebEngineUrlRequestInterceptor>
+#include <QWebEngineUrlRequestInfo>
 #include <QShortcut>
 #include <QDir>
 #include <QFileInfo>
@@ -29,6 +32,8 @@
 #include "browsermaximizeoverlay.h"
 #include "browserwindowpreferences.h"
 #include "browsercontextmenu.h"
+#include "browserpagecolor.h"
+#include "browserweaponidentity.h"
 
 namespace {
 BrowserNavigationPolicy testNavigationPolicy(QList<QUrl> *external = nullptr) {
@@ -49,6 +54,351 @@ BrowserNavigationPolicy testNavigationPolicy(QList<QUrl> *external = nullptr) {
 class EmbeddedBrowserTests : public QObject {
     Q_OBJECT
 private slots:
+    void weaponTabsReuseHashIgnoringUrlDetails() {
+        QCOMPARE(browserWeaponIdentity(QUrl("https://godroll.tv/4276696963/last-man-standing/roll?q=test#details")), QString("4276696963"));
+        QCOMPARE(browserWeaponIdentity(QUrl("https://godroll.tv/navigate/4276696963?source=app")), QString("4276696963"));
+        QVERIFY(browserWeaponIdentity(QUrl("https://other.test/4276696963")).isEmpty());
+        QVERIFY(browserWeaponIdentity(QUrl("https://godroll.tv/my-inventory")).isEmpty());
+        QVERIFY(browserWeaponIdentity(QUrl("https://godroll.tv/42766969630")).isEmpty());
+        struct BlockNetwork final : QWebEngineUrlRequestInterceptor {
+            void interceptRequest(QWebEngineUrlRequestInfo &info) override { info.block(true); }
+        } interceptor;
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        QVERIFY(backends.tabs->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        window->findChild<QWebEngineView *>()->page()->profile()->setUrlRequestInterceptor(&interceptor);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        backends.tabs->openTab(QUrl("https://godroll.tv/4276696963/last-man-standing/roll-a?source=app"), false);
+        auto *originalPage = window->findChild<QStackedWidget *>()->currentWidget();
+        backends.tabs->openTab(QUrl("https://godroll.tv/123/other-weapon"), false);
+        QCOMPARE(tabs->count(), 2);
+        backends.tabs->openTab(QUrl("https://godroll.tv/4276696963/changed-slug/roll-b?q=anything#details"), false);
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(window->findChild<QStackedWidget *>()->currentWidget(), originalPage);
+        qobject_cast<QAbstractButton *>(tabs->tabButton(0, QTabBar::RightSide))->click();
+        backends.tabs->openTab(QUrl("https://godroll.tv/4276696963"), false);
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->currentIndex(), 1);
+    }
+
+    void pageColorIsReadOnlyForGodrollAndTracksTheme() {
+        QVERIFY(canReadBrowserPageColor(QUrl("https://godroll.tv/my-inventory")));
+        for (const auto &url : {"http://godroll.tv/", "https://godroll.tv.evil.test/", "https://other.test/", "https://godroll.tv:444/"})
+            QVERIFY(!canReadBrowserPageColor(QUrl(url)));
+        struct BlockNetwork final : QWebEngineUrlRequestInterceptor {
+            void interceptRequest(QWebEngineUrlRequestInfo &info) override {
+                if (info.requestUrl().scheme().startsWith("http")) info.block(true);
+            }
+        } interceptor;
+        QWebEngineProfile profile;
+        profile.setUrlRequestInterceptor(&interceptor);
+        QWebEnginePage page(&profile);
+        page.settings()->setAttribute(QWebEngineSettings::AutoLoadIconsForPage, false);
+        QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+        page.setHtml("<html style='background:#101010'><body style='background:rgb(18,24,30)'>Theme test</body></html>", QUrl("https://godroll.tv/"));
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+        QVERIFY(loaded.last().first().toBool());
+        const auto evaluate = [&](const QString &script) {
+            auto result = QSharedPointer<QPair<bool, QVariant>>::create(false, QVariant());
+            page.runJavaScript(script, [result](const QVariant &value) { result->first = true; result->second = value; });
+            QElapsedTimer timeout; timeout.start();
+            while (!result->first && timeout.elapsed() < 5000) QTest::qWait(10);
+            return result->second;
+        };
+        QCOMPARE(browserPageColorResult(evaluate(browserPageColorScript())), QColor(18, 24, 30));
+        evaluate("document.body.style.backgroundColor = 'rgb(32,40,48)'");
+        QCOMPARE(browserPageColorResult(evaluate(browserPageColorScript())), QColor(32, 40, 48));
+        evaluate("document.body.style.backgroundColor = 'transparent'");
+        QCOMPARE(browserPageColorResult(evaluate(browserPageColorScript())), QColor(16, 16, 16));
+        evaluate("document.documentElement.style.backgroundColor = 'transparent'");
+        QVERIFY(!browserPageColorResult(evaluate(browserPageColorScript())).isValid());
+        loaded.clear();
+        page.setHtml("<body style='background:red'>External</body>", QUrl("https://other.test/"));
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+        QVERIFY(!browserPageColorResult(evaluate(browserPageColorScript())).isValid());
+    }
+
+    void browserTabsKeepInventoryFirstAndCloseIndependently() {
+        LauncherSettings().setValue("customBrowserWindow", true);
+        LauncherSettings().setValue("hideBrowserHeader", true);
+        LauncherSettings().setValue("browserWindowHorizontalMargin", 0);
+        LauncherSettings().setValue("browserWindowVerticalMargin", 0);
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (server.hasPendingConnections()) {
+                auto *socket = server.nextPendingConnection();
+                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                    const auto request = socket->readAll();
+                    const auto path = request.split(' ').value(1);
+                    const auto body = QByteArray("<title>") + path + "</title><body>Tab test</body>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        auto &backend = backends.tabs;
+        QVERIFY(backend->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        QVERIFY(tabs);
+        const auto url = [&](const QString &path) { return QUrl(QString("http://127.0.0.1:%1/%2").arg(server.serverPort()).arg(path)); };
+        backend->openTab(url("Red-Tape"), false);
+        QCOMPARE(tabs->tabText(0), QString());
+        QVERIFY(tabs->tabButton(0, QTabBar::RightSide)->property("tabLoading").toBool());
+        backend->openTab(url("Fortunate-Star"), false);
+        backend->openTab(url("my-inventory"), true);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QVERIFY(backend->inventoryTabActive());
+        QTRY_COMPARE(tabs->tabText(0), QString("/my-inventory"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
+        QVERIFY(!tabs->tabButton(tabs->currentIndex(), QTabBar::RightSide)->property("tabLoading").toBool());
+        const auto inventoryUrl = backend->currentUrl();
+        tabs->moveTab(2, 1);
+        tabs->setCurrentIndex(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
+        QCOMPARE(backend->currentUrl(), url("Fortunate-Star"));
+        tabs->moveTab(1, 0);
+        QVERIFY(tabs->tabData(0).toBool());
+        QCOMPARE(tabs->tabText(0), QString("/my-inventory"));
+        tabs->moveTab(1, 2);
+        tabs->setCurrentIndex(2);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
+        QCOMPARE(backend->currentUrl(), url("Fortunate-Star"));
+        backend->openTab(url("my-inventory"), true);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(backend->currentUrl(), inventoryUrl);
+        for (int index = 0; index < 10; ++index) {
+            auto *shortcut = window->findChild<QShortcut *>(QString("browserSelectTab%1").arg(index + 1));
+            QVERIFY(shortcut);
+            QCOMPARE(shortcut->key(), QKeySequence(QString("Ctrl+%1").arg((index + 1) % 10)));
+            const int old = tabs->currentIndex();
+            QVERIFY(QMetaObject::invokeMethod(shortcut, "activated", Qt::DirectConnection));
+            QCOMPARE(tabs->currentIndex(), index < 3 ? index : old);
+        }
+        // Non-weapon URLs have no hash identity and remain independent tabs.
+        backend->openTab(url("Red-Tape"), false);
+        QCOMPARE(tabs->count(), 4);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
+        auto *selectionAnimation = tabs->tabButton(1, QTabBar::RightSide)->findChild<QVariantAnimation *>("tabSelectionAnimation");
+        QVERIFY(selectionAnimation);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(selectionAnimation->state(), QAbstractAnimation::Running);
+        tabs->setCurrentIndex(0);
+        QTest::qWait(180);
+        QCOMPARE(tabs->tabButton(1, QTabBar::RightSide)->property("selection").toReal(), 0.0);
+        auto *strip = window->findChild<QWidget *>("browserTabStrip");
+        auto *closeAll = window->findChild<QAbstractButton *>("browserCloseAllTabs");
+        QVERIFY(strip && closeAll);
+        if (QGuiApplication::platformName() == "offscreen") window->show();
+        for (int width : {500, 900, 1400}) {
+            window->resize(width, 700);
+            window->grab();
+            tabs->setCurrentIndex(0);
+            QTest::qWait(100);
+            QVERIFY(closeAll->x() - (tabs->x() + tabs->width()) >= 16);
+            QVERIFY(closeAll->geometry().right() < strip->width());
+            QCOMPARE(closeAll->geometry().right(), strip->width() - 1);
+            QCOMPARE(strip->width(), width);
+            QPixmap shot(strip->size()); shot.fill(Qt::transparent); strip->render(&shot);
+            QVERIFY(shot.save(QCoreApplication::applicationDirPath() + QString("/browser-tabs-%1.png").arg(width)));
+        }
+        if (QGuiApplication::platformName() == "offscreen") {
+            auto *closeButton = tabs->tabButton(1, QTabBar::RightSide);
+            QCOMPARE(closeButton->width(), 0);
+            QTest::mouseMove(window->windowHandle(), tabs->mapTo(window, tabs->tabRect(1).center()));
+            QTRY_COMPARE_WITH_TIMEOUT(closeButton->width(), 22, 2000);
+            QPixmap hover(strip->size()); hover.fill(Qt::transparent); strip->render(&hover);
+            QVERIFY(hover.save(QCoreApplication::applicationDirPath() + "/browser-tabs-hover.png"));
+            QTest::mouseMove(window->windowHandle(), QPoint(10, 300));
+            QTRY_COMPARE_WITH_TIMEOUT(closeButton->width(), 0, 2000);
+            const QString draggedTitle = tabs->tabText(1);
+            const QPoint dragStart(tabs->tabRect(1).left() + 20, tabs->tabRect(1).center().y());
+            const QPoint threshold = dragStart + QPoint(tabs->tabRect(1).width() / 2, 0);
+            const QPoint dragEnd = threshold + QPoint(1, 0);
+            QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, dragStart);
+            QMouseEvent halfOverlap(QEvent::MouseMove, threshold, tabs->mapToGlobal(threshold),
+                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(tabs, &halfOverlap);
+            QCOMPARE(tabs->tabText(1), draggedTitle);
+            QMouseEvent drag(QEvent::MouseMove, dragEnd, tabs->mapToGlobal(dragEnd),
+                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(tabs, &drag);
+            QCOMPARE(tabs->tabText(2), draggedTitle);
+            auto *reorder = tabs->findChild<QVariantAnimation *>("browserTabReorderAnimation");
+            QVERIFY(reorder);
+            QCOMPARE(reorder->state(), QAbstractAnimation::Running);
+            QVERIFY(tabs->tabData(0).toBool());
+            QPixmap dragShot(strip->size()); dragShot.fill(Qt::transparent); strip->render(&dragShot);
+            QVERIFY(dragShot.save(QCoreApplication::applicationDirPath() + "/browser-tabs-drag.png"));
+            QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, dragEnd);
+            QTRY_COMPARE_WITH_TIMEOUT(reorder->state(), QAbstractAnimation::Stopped, 1000);
+            tabs->moveTab(2, 1);
+            // A lost release/grab must settle back into the current slot too.
+            QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, dragStart);
+            const QPoint cancelledPosition = dragStart + QPoint(40, 0);
+            QMouseEvent cancelledMove(QEvent::MouseMove, cancelledPosition, tabs->mapToGlobal(cancelledPosition),
+                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(tabs, &cancelledMove);
+            QEvent ungrab(QEvent::UngrabMouse);
+            QApplication::sendEvent(tabs, &ungrab);
+            QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, cancelledPosition);
+            QTRY_COMPARE_WITH_TIMEOUT(reorder->state(), QAbstractAnimation::Stopped, 1000);
+            tabs->grab();
+            auto *settledClose = tabs->tabButton(1, QTabBar::RightSide);
+            QCOMPARE(settledClose->x(), tabs->tabRect(1).right() - settledClose->width() - 5);
+            QCOMPARE(tabs->tabText(1), draggedTitle);
+            QCOMPARE(closeAll->text(), QString());
+            QCOMPARE(closeAll->toolTip(), QString("Close all tabs"));
+            QVERIFY(closeAll->findChild<QVariantAnimation *>("browserButtonHoverAnimation"));
+            QTest::mouseMove(window->windowHandle(), closeAll->mapTo(window, closeAll->rect().center()));
+            QTest::qWait(180);
+            const QImage closeHover = closeAll->grab().toImage();
+            const QColor hoverColor = closeHover.pixelColor(QPoint(7, 7) * closeHover.devicePixelRatio());
+            QVERIFY(hoverColor.red() > hoverColor.green() * 2);
+            QVERIFY(closeAll->grab().save(QCoreApplication::applicationDirPath() + "/browser-close-all-hover.png"));
+            QVERIFY(!window->findChild<QWidget *>("browserHeaderlessClose"));
+            QVERIFY(window->findChild<QWidget *>("browserClose")->isHidden());
+            auto *tabView = window->findChild<QStackedWidget *>()->currentWidget();
+            const QIcon testIcon = browserMenuIcon("x");
+            QVERIFY(QMetaObject::invokeMethod(tabView, "iconChanged", Qt::DirectConnection, Q_ARG(QIcon, testIcon)));
+            QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
+            const auto backdropPixel = [&]() {
+                const QImage shot = window->grab().toImage();
+                const QPoint point = strip->mapTo(window, QPoint(closeAll->x() - 8, 16));
+                return shot.pixelColor(point * shot.devicePixelRatio()).alpha();
+            };
+            QCOMPARE(backdropPixel(), 255);
+            LauncherSettings().setValue("browserWindowHorizontalMargin", 24);
+            LauncherSettings().setValue("browserWindowOpacity", 65);
+            backend->refreshAppearance();
+            QTest::qWait(50);
+            QCOMPARE(backdropPixel(), 0);
+            QVERIFY(!window->mask().contains(strip->mapTo(window, QPoint(closeAll->x() - 8, 16))));
+            QVERIFY(window->mask().contains(tabs->mapTo(window, tabs->tabRect(0).center())));
+            const QRect inventoryTab = tabs->tabRect(0);
+            QCOMPARE(tabs->mapTo(window, inventoryTab.topLeft()).x(), 0);
+            QVERIFY(!window->mask().contains(tabs->mapTo(window, inventoryTab.topLeft() + QPoint(1, 3))));
+            QVERIFY(window->mask().contains(tabs->mapTo(window, inventoryTab.topLeft() + QPoint(9, 3))));
+            QVERIFY(window->mask().contains(tabs->mapTo(window, QPoint(inventoryTab.left() + 2, inventoryTab.bottom() - 1))));
+            QVERIFY(!window->mask().contains(tabs->mapTo(window, QPoint(inventoryTab.right() - 2, inventoryTab.bottom() - 1))));
+            QVERIFY(qAbs(window->windowOpacity() - 0.65) < 0.01);
+            auto *pageStack = window->findChild<QStackedWidget *>();
+            const QPoint contentCorner = pageStack->mapTo(window, QPoint(pageStack->width() - 1, 0));
+            QVERIFY(!window->mask().contains(contentCorner));
+            QVERIFY(window->mask().contains(contentCorner + QPoint(-8, 0)));
+            const QPoint firstWeaponGap = tabs->mapTo(window,
+                QPoint(tabs->tabRect(1).left() + 7, tabs->tabRect(1).bottom() - 1));
+            tabs->setCurrentIndex(0);
+            QTest::qWait(200);
+            tabs->grab();
+            QCoreApplication::processEvents();
+            QVERIFY(!window->mask().contains(firstWeaponGap));
+            tabs->setCurrentIndex(1);
+            QTest::qWait(200);
+            tabs->grab();
+            QCoreApplication::processEvents();
+            QVERIFY(window->mask().contains(firstWeaponGap));
+            const QImage tabAlpha = window->grab().toImage();
+            const auto alphaAtTab = [&](int index) {
+                const QPoint point = tabs->mapTo(window,
+                    QPoint(tabs->tabRect(index).center().x(), tabs->tabRect(index).top() + 5));
+                return tabAlpha.pixelColor(point * tabAlpha.devicePixelRatio()).alpha();
+            };
+            QCOMPARE(alphaAtTab(1), 255);
+            QVERIFY(alphaAtTab(2) >= 189 && alphaAtTab(2) <= 193);
+            const QPoint tabGap = tabs->mapTo(window,
+                QPoint(tabs->tabRect(1).right(), tabs->tabRect(1).center().y()));
+            QCOMPARE(tabAlpha.pixelColor(tabGap * tabAlpha.devicePixelRatio()).alpha(), 0);
+            QVERIFY(window->grab().save(QCoreApplication::applicationDirPath() + "/browser-tabs-transparent.png"));
+            LauncherSettings().setValue("browserWindowHorizontalMargin", 0);
+            LauncherSettings().setValue("browserWindowOpacity", 100);
+            backend->refreshAppearance();
+            QCOMPARE(backdropPixel(), 255);
+            QVERIFY(window->mask().contains(strip->mapTo(window, QPoint(closeAll->x() - 8, 16))));
+            window->hide();
+        }
+        tabs->setCurrentIndex(3);
+        const auto current = backend->currentUrl();
+        qobject_cast<QAbstractButton *>(tabs->tabButton(1, QTabBar::RightSide))->click();
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(backend->currentUrl(), current);
+        QVERIFY(backend->recreateWindow());
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        tabs = window->findChild<QTabBar *>("browserTabs");
+        QCOMPARE(tabs->count(), 3);
+        QTRY_COMPARE(tabs->tabText(0), QString("/my-inventory"));
+        auto *closeWeapons = window->findChild<QShortcut *>("browserCloseWeaponTabs");
+        QVERIFY(closeWeapons);
+        QCOMPARE(closeWeapons->key(), QKeySequence("Ctrl+Shift+W"));
+        QVERIFY(!closeWeapons->autoRepeat());
+        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(backend->inventoryTabActive());
+        QCOMPARE(backend->currentUrl(), url("my-inventory"));
+        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
+        QCOMPARE(tabs->count(), 1);
+        window->findChild<QAbstractButton *>("browserCloseAllTabs")->click();
+        QCOMPARE(tabs->count(), 0);
+        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
+        backend->openTab(url("Red-Tape"), false);
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(!backend->isVisible());
+        for (int i = 1; i < 10; ++i) backend->openTab(url(QString("weapon-%1").arg(i)), false);
+        QCOMPARE(tabs->count(), 10);
+        tabs->setCurrentIndex(0);
+        auto *tenth = window->findChild<QShortcut *>("browserSelectTab10");
+        QVERIFY(QMetaObject::invokeMethod(tenth, "activated", Qt::DirectConnection));
+        QCOMPARE(tabs->currentIndex(), 9);
+        tabs->setCurrentIndex(1);
+        QTest::mouseClick(tabs, Qt::MiddleButton, Qt::NoModifier, tabs->tabRect(1).center());
+        QCOMPARE(tabs->count(), 9);
+        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
+        QCOMPARE(tabs->count(), 0);
+        QVERIFY(!backend->isVisible());
+    }
+
+    void tabbedBrowserWithHeaderKeepsOpaqueStripAndTopClose() {
+        LauncherSettings().setValue("customBrowserWindow", true);
+        LauncherSettings().setValue("hideBrowserHeader", false);
+        LauncherSettings().setValue("browserWindowHorizontalMargin", 24);
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        QVERIFY(backends.tabs->ensureWindow());
+        backends.tabs->openTab(QUrl("about:blank"), false);
+        backends.tabs->openTab(QUrl("about:blank"), true);
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        auto *strip = window->findChild<QWidget *>("browserTabStrip");
+        auto *topClose = window->findChild<QAbstractButton *>("browserClose");
+        QVERIFY(topClose && !topClose->isHidden());
+        QCOMPARE(topClose->toolTip(), QString("Close all tabs"));
+        QVERIFY(window->findChild<QWidget *>("browserCloseAllTabs")->isHidden());
+        window->resize(1200, 700);
+        backends.tabs->refreshAppearance();
+        const QImage rendered = window->grab().toImage();
+        const QPoint gap = strip->mapTo(window, QPoint(1000, 16));
+        QCOMPARE(rendered.pixelColor(gap * rendered.devicePixelRatio()).alpha(), 255);
+        QVERIFY(window->mask().isEmpty() || window->mask().contains(gap));
+        QVERIFY(window->mask().contains(QPoint(0, 0)));
+        QCOMPARE(tabs->count(), 2);
+        topClose->click();
+        QCOMPARE(tabs->count(), 0);
+    }
+
     void browserContextMenuKeepsActionsAndOpensCurrentPage() {
         QMenu menu;
         QWebEnginePage page;

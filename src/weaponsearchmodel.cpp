@@ -1702,6 +1702,15 @@ void WeaponSearchModel::setHideBrowserHeader(bool enabled)
 }
 int WeaponSearchModel::windowOpacity() const { return browserWindowOpacity(); }
 
+bool WeaponSearchModel::useBrowserTabs() const { return browserTabsEnabled(); }
+void WeaponSearchModel::setUseBrowserTabs(bool enabled) {
+    if (useBrowserTabs() == enabled) return;
+    LauncherSettings settings;
+    settings.setValue("useBrowserTabs", enabled);
+    settings.sync();
+    emit useBrowserTabsChanged();
+}
+
 void WeaponSearchModel::setWindowMargin(int value)
 {
     value = qMax(0, value);

@@ -324,12 +324,16 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
     auto backends = createEmbeddedBrowserBackends();
     auto *weapons = backends.weapons.get();
     auto *inventory = backends.inventory.get();
+    auto tabs = std::move(backends.tabs);
+    bool tabMode = browserTabsEnabled();
+    auto weaponWindow = [&]() -> AppWindowBackend * { return tabMode ? tabs.get() : weapons; };
+    auto inventoryVisible = [&]() { return tabMode ? tabs->isVisible() && tabs->inventoryTabActive() : inventory->isVisible(); };
     AppWindowController weaponController(std::move(backends.weapons));
     AppWindowController inventoryController(std::move(backends.inventory));
     auto reply = [&](const QJsonObject &message) { socket.write(packet(message)); };
     bool launcherPreview = false;
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &socket, [&](QWindow *) {
-        if (launcherPreview && weapons->isForeground()) {
+        if (launcherPreview && weaponWindow()->isForeground()) {
             launcherPreview = false;
             reply({{"event", "state"}, {"action", "weapon-focus"}});
         }
@@ -345,11 +349,11 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
     QTimer prepared;
     prepared.setInterval(20);
     QObject::connect(&prepared, &QTimer::timeout, &socket, [&]() {
-        if (!weapons->isLoading() && !inventory->isLoading()) {
+        if (!weapons->isLoading() && !inventory->isLoading() && !tabs->isLoading()) {
             prepared.stop();
             reply({{"event", "ready"}});
-            reply({{"event", "state"}, {"weaponsVisible", weapons->isVisible()},
-                   {"inventoryVisible", inventory->isVisible()},
+            reply({{"event", "state"}, {"weaponsVisible", weaponWindow()->isVisible()},
+                   {"inventoryVisible", inventoryVisible()},
                    {"weaponsUrl", weapons->requestedUrl().toString()},
                    {"inventoryUrl", inventory->requestedUrl().toString()}});
         }
@@ -377,14 +381,20 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                         return;
                     }
 #endif
-                    if (!weapons->ensureWindow() || !inventory->ensureWindow()) {
+                    if (!tabMode && (!weapons->ensureWindow() || !inventory->ensureWindow())) {
                         reportError("The in-app browser couldn't start. Please try again.");
                         app.quit();
                         return;
                     }
                     // No remote page, window visibility, or focus change during warm-up.
-                    weapons->navigate(QUrl("about:blank"));
-                    inventory->navigate(QUrl("about:blank"));
+                    if (!tabMode) {
+                        weapons->navigate(QUrl("about:blank"));
+                        inventory->navigate(QUrl("about:blank"));
+                    }
+                    if (tabMode) {
+                        if (!tabs->ensureWindow()) { reportError("The browser couldn't start. Please try again."); app.quit(); return; }
+                        tabs->navigate(QUrl("about:blank"));
+                    }
                     prepared.start();
                 };
 #ifdef GODROLL_TEST_SETTINGS
@@ -393,7 +403,7 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                 QTimer::singleShot(0, &socket, initialize);
 #endif
             } else if (action == "launcher-preview") {
-                launcherPreview = weapons->showExistingToolWindowWithoutActivation();
+                launcherPreview = !(tabMode && tabs->inventoryTabActive()) && weaponWindow()->showExistingToolWindowWithoutActivation();
 #ifdef Q_OS_WIN
                 const auto launcherPid = DWORD(command.value("launcherPid").toInteger());
                 const bool granted = launcherPid && AllowSetForegroundWindow(launcherPid);
@@ -402,31 +412,52 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
 #endif
             } else if (action == "launcher-preview-end") {
                 writeFocusTrace("preview.end", {{"preview", launcherPreview}, {"weaponsForeground", weapons->isForeground()}});
-                if (launcherPreview && !weapons->isForeground()) weapons->closeWindow();
+                if (launcherPreview && !weaponWindow()->isForeground()) weaponWindow()->closeWindow();
                 launcherPreview = false;
             } else if (action == "launcher-preview-detach") {
                 launcherPreview = false;
             } else if (action == "appearance") {
                 weapons->refreshAppearance();
                 inventory->refreshAppearance();
+                tabs->refreshAppearance();
             } else if (action == "reconfigure") {
+                if (tabMode != browserTabsEnabled()) {
+                    launcherPreview = false;
+                    weapons->closeWindow();
+                    inventory->closeWindow();
+                    tabs->closeWindow();
+                    tabMode = browserTabsEnabled();
+                }
                 // Keep the shared profile alive while replacing its pages and
                 // native windows, so session cookies survive the style change.
                 const bool weaponsReady = weapons->recreateWindow();
                 const bool inventoryReady = inventory->recreateWindow();
-                if (!weaponsReady || !inventoryReady)
+                const bool tabsReady = tabs->recreateWindow();
+                if (!weaponsReady || !inventoryReady || !tabsReady)
                     reportError("The browser window couldn't be updated. Please open it again.");
             } else if (action == "open") {
                 launcherPreview = false;
-                weaponController.openAppWindow(QUrl(command["url"].toString()));
+                const QUrl url(command["url"].toString());
+                if (tabMode) {
+                    if (allowedUrl(url) && tabs->ensureWindow()) {
+                        tabs->openTab(url, false);
+                        tabs->showMaximizedAndActivate();
+                    } else reportError("The weapon couldn't be opened. Please try again.");
+                } else weaponController.openAppWindow(url);
             } else if (action == "toggle") {
-                inventoryController.toggle();
+                if (tabMode) {
+                    if (tabs->isVisible() && tabs->isForeground() && tabs->inventoryTabActive()) tabs->closeWindow();
+                    else if (tabs->ensureWindow()) {
+                        tabs->openTab(QUrl("https://godroll.tv/my-inventory?source=app"), true);
+                        tabs->showMaximizedAndActivate();
+                    } else reportError("My Inventory couldn't be opened. Please try again.");
+                } else inventoryController.toggle();
             }
             const auto focusRequest = command.value("focusRequest");
             QTimer::singleShot(0, &socket, [&, action, focusRequest]() {
-                reply({{"event", "state"}, {"action", action}, {"weaponsVisible", weapons->isVisible()},
+                reply({{"event", "state"}, {"action", action}, {"weaponsVisible", weaponWindow()->isVisible()},
                        {"focusRequest", focusRequest},
-                       {"inventoryVisible", inventory->isVisible()},
+                       {"inventoryVisible", inventoryVisible()},
                        {"weaponsUrl", weapons->requestedUrl().toString()},
                        {"inventoryUrl", inventory->requestedUrl().toString()}});
             });

@@ -17,6 +17,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QQuickWindow>
+#include <QSurfaceFormat>
 #include <QRandomGenerator>
 #include <QWindow>
 #include <QUuid>
@@ -167,6 +168,10 @@ private:
 int main(int argc, char *argv[])
 {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    QQuickWindow::setDefaultAlphaBuffer(true);
+    auto surfaceFormat = QSurfaceFormat::defaultFormat();
+    surfaceFormat.setAlphaBufferSize(8);
+    QSurfaceFormat::setDefaultFormat(surfaceFormat);
     qDebug() << "Starting Godroll.tv Launcher v" << APP_VERSION;
     
     QApplication app(argc, argv);
@@ -467,6 +472,8 @@ int main(int argc, char *argv[])
     QObject::connect(&searchModel, &WeaponSearchModel::customBrowserWindowChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowStyle);
     QObject::connect(&searchModel, &WeaponSearchModel::hideBrowserHeaderChanged,
+                     &browserProcess, &BrowserProcessController::refreshWindowStyle);
+    QObject::connect(&searchModel, &WeaponSearchModel::useBrowserTabsChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowStyle);
     QObject::connect(&searchModel, &WeaponSearchModel::browserAppearanceChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowAppearance);

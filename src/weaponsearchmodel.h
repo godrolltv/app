@@ -22,6 +22,7 @@ class WeaponSearchModel : public QAbstractListModel
     Q_PROPERTY(bool customBrowserWindowAvailable READ customWindowAvailable CONSTANT)
     Q_PROPERTY(bool customBrowserWindow READ customBrowserWindow WRITE setCustomBrowserWindow NOTIFY customBrowserWindowChanged)
     Q_PROPERTY(bool hideBrowserHeader READ hideBrowserHeader WRITE setHideBrowserHeader NOTIFY hideBrowserHeaderChanged)
+    Q_PROPERTY(bool useBrowserTabs READ useBrowserTabs WRITE setUseBrowserTabs NOTIFY useBrowserTabsChanged)
     Q_PROPERTY(int browserWindowMargin READ windowMargin WRITE setWindowMargin NOTIFY browserAppearanceChanged)
     Q_PROPERTY(int browserWindowHorizontalMargin READ horizontalWindowMargin WRITE setHorizontalWindowMargin NOTIFY browserAppearanceChanged)
     Q_PROPERTY(bool browserMarginsLocked READ browserMarginsLocked WRITE setBrowserMarginsLocked NOTIFY browserMarginsLockedChanged)
@@ -86,6 +87,8 @@ public:
     void setCustomBrowserWindow(bool enabled);
     bool hideBrowserHeader() const;
     void setHideBrowserHeader(bool enabled);
+    bool useBrowserTabs() const;
+    void setUseBrowserTabs(bool enabled);
     int windowMargin() const;
     int horizontalWindowMargin() const;
     bool browserMarginsLocked() const;
@@ -119,6 +122,7 @@ signals:
     void inAppBrowserChanged();
     void customBrowserWindowChanged();
     void hideBrowserHeaderChanged();
+    void useBrowserTabsChanged();
     void browserAppearanceChanged();
     void activeSourceFiltersChanged();
     void activeTraitFiltersChanged();
