@@ -578,6 +578,7 @@ Rectangle {
 
             TextInput {
                 id: searchInput
+                objectName: "weaponSearchInput"
                 anchors.fill: parent
                 anchors.leftMargin: 52
                 anchors.rightMargin: badgesWrapper.visible ? badgesRow.width + 24 : 20
@@ -655,19 +656,12 @@ Rectangle {
                     event.accepted = true
                 }
 
-                Keys.onEscapePressed: function(event) {
-                    if (searchModel.searchQuery.length > 0) {
-                        searchModel.clearSearch()
-                    } else {
-                        // Reset scroll position before closing
-                        resultsList.positionViewAtBeginning()
-                        searchWindow.close()
-                    }
-                    event.accepted = true
-                }
                 
                 // F5 to reload weapon list
                 Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Escape && typeof focusTrace !== "undefined")
+                        focusTrace.record("search-input.escape-delivered", {activeFocus: searchInput.activeFocus,
+                            queryLength: searchModel.searchQuery.length, accepted: event.accepted})
                     if (event.key === Qt.Key_F5) {
                         weaponLoader.reload()
                         event.accepted = true

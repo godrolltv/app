@@ -19,6 +19,9 @@ public:
     virtual void closeWindow() = 0;
     virtual void navigate(const QUrl &url) = 0;
     virtual void showMaximizedAndActivate() = 0;
+    virtual bool recreateWindow() { return true; }
+    virtual void refreshAppearance() {}
+    virtual bool showExistingToolWindowWithoutActivation() { return false; }
 };
 
 class AppWindowController : public QObject {

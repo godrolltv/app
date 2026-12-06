@@ -108,7 +108,11 @@ Rectangle {
             background: Rectangle { color: "#252525"; radius: 8 }
             component SettingsTab: TabButton {
                 id: tab
-                height: 36
+                // Fill the padded content area instead of retaining TabButton's
+                // implicit-height alignment inside the bar.
+                implicitHeight: 36
+                height: tabs.availableHeight
+                y: 0
                 font.family: "Space Grotesk"
                 font.pixelSize: 14
                 font.weight: checked ? Font.DemiBold : Font.Medium
@@ -130,13 +134,14 @@ Rectangle {
                 }
             }
             SettingsTab { objectName: "settingsTab"; text: "General" }
+            SettingsTab { objectName: "browserTab"; text: "Browser" }
             SettingsTab { objectName: "shortcutsTab"; text: "Shortcuts" }
         }
         SettingsPage {
             id: settingsPage
             Layout.fillWidth: true
             Layout.fillHeight: true
-            shortcuts: tabs.currentIndex === 1
+            currentTab: tabs.currentIndex
             showHeading: false
             onEditShortcut: function(inventory, trigger) {
                 dialog.editShortcutRequested(inventory, trigger)

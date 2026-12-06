@@ -47,6 +47,7 @@ set(SOURCES
 )
 
 set(HEADERS
+    src/focustrace.h
     src/launchersettings.h
     src/weaponsearchmodel.h
     src/globalhotkey.h
@@ -94,6 +95,29 @@ qt_add_qml_module(GodrollLauncher
     RESOURCES
         resources/logo.svg
         resources/close-icon.svg
+        resources/lock-icon.svg
+        resources/unlock-icon.svg
+        resources/lucide/arrow-left.svg
+        resources/lucide/arrow-right.svg
+        resources/lucide/rotate-cw.svg
+        resources/lucide/x.svg
+        resources/lucide/scissors.svg
+        resources/lucide/copy.svg
+        resources/lucide/clipboard-paste.svg
+        resources/lucide/undo-2.svg
+        resources/lucide/redo-2.svg
+        resources/lucide/square-dashed.svg
+        resources/lucide/external-link.svg
+        resources/lucide/link.svg
+        resources/lucide/download.svg
+        resources/lucide/image.svg
+        resources/lucide/volume-2.svg
+        resources/lucide/play.svg
+        resources/lucide/repeat.svg
+        resources/lucide/settings-2.svg
+        resources/lucide/maximize.svg
+        resources/lucide/code.svg
+        resources/lucide/LICENSE
         resources/search-icon.svg
         resources/accelerated-assault.png
         resources/champion-barrier.svg
@@ -158,6 +182,26 @@ if(BUILD_TESTING)
     qt_add_resources(GodrollEmbeddedBrowserTests browser_test_assets
         PREFIX "/qt/qml/GodrollLauncher"
         FILES resources/logo.svg resources/fonts/SpaceGrotesk.ttf
+              resources/lucide/arrow-left.svg
+              resources/lucide/arrow-right.svg
+              resources/lucide/rotate-cw.svg
+              resources/lucide/x.svg
+              resources/lucide/scissors.svg
+              resources/lucide/copy.svg
+              resources/lucide/clipboard-paste.svg
+              resources/lucide/undo-2.svg
+              resources/lucide/redo-2.svg
+              resources/lucide/square-dashed.svg
+              resources/lucide/external-link.svg
+              resources/lucide/link.svg
+              resources/lucide/download.svg
+              resources/lucide/image.svg
+              resources/lucide/volume-2.svg
+              resources/lucide/play.svg
+              resources/lucide/repeat.svg
+              resources/lucide/settings-2.svg
+              resources/lucide/maximize.svg
+              resources/lucide/code.svg
     )
     get_target_property(qt_qmake_executable Qt6::qmake IMPORTED_LOCATION)
     execute_process(COMMAND "${qt_qmake_executable}" -query QT_INSTALL_PLUGINS
@@ -178,7 +222,7 @@ if(BUILD_TESTING)
     target_link_libraries(GodrollSettingsTests PRIVATE Qt6::Core Qt6::Widgets Qt6::Quick Qt6::Test)
     qt_add_resources(GodrollSettingsTests settings_test_assets
         PREFIX "/qt/qml/GodrollLauncher"
-        FILES resources/logo.svg resources/close-icon.svg resources/search-icon.svg resources/fonts/SpaceGrotesk.ttf
+        FILES resources/logo.svg resources/close-icon.svg resources/lock-icon.svg resources/unlock-icon.svg resources/search-icon.svg resources/fonts/SpaceGrotesk.ttf
     )
     add_test(NAME settings_and_browser_preferences COMMAND GodrollSettingsTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/settings-test-results.txt,txt")

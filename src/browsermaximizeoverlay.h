@@ -10,9 +10,8 @@
 #include <functional>
 #include <utility>
 
-// A fixed-size canvas that consumes clicks until the real window is restored.
-// Only the captured image is transformed;
-// neither the browser window nor its Chromium viewport is resized per frame.
+// The old frame fades at its original size over the already-resized browser.
+// Snapshot pixels are never stretched to match a different aspect ratio.
 class BrowserMaximizeOverlay final : public QWidget {
 public:
     BrowserMaximizeOverlay(QWidget *owner, QPixmap snapshot, const QRect &bounds)
@@ -30,6 +29,10 @@ public:
         update();
     }
     QRect frame() const { return m_frame; }
+    void setFadeProgress(qreal progress) {
+        m_snapshotOpacity = 1.0 - qBound(0.0, progress, 1.0);
+        update();
+    }
     std::function<void()> finishRequested;
 
 protected:
@@ -52,10 +55,12 @@ protected:
         QPainterPath outline;
         outline.addRoundedRect(destination, 8, 8);
         painter.setClipPath(outline);
-        painter.drawPixmap(destination, m_snapshot, QRectF(m_snapshot.rect()));
+        painter.setOpacity(m_snapshotOpacity);
+        painter.drawPixmap(destination.topLeft(), m_snapshot);
     }
 
 private:
     QPixmap m_snapshot;
     QRect m_frame;
+    qreal m_snapshotOpacity = 1.0;
 };

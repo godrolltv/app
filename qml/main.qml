@@ -4,6 +4,9 @@ import QtQuick.Layouts
 
 Window {
     id: root
+    objectName: "launcherWindow"
+    signal launcherPreviewRequested()
+    signal launcherPreviewFinished()
     width: 700
     height: Math.max(searchWindowComponent.height + 20,
         settingsDialog.visible ? settingsDialog.height + 40 : 0)
@@ -25,6 +28,16 @@ Window {
     property bool isShowing: false
     // Track if ESC was pressed (to do reset after hide animation)
     property bool escPressed: false
+    property int visibilityRevision: 0
+    function traceVisibility(event) {
+        if (typeof focusTrace === "undefined") return
+        focusTrace.record(event, {visible: root.visible, active: root.active,
+            opacity: root.opacity, isHiding: root.isHiding, isShowing: root.isShowing,
+            revision: root.visibilityRevision, bootComplete: root.bootComplete,
+            modal: root.blockingModalVisible, queryLength: searchModel.searchQuery.length,
+            animationRunning: hideAnimation.running,
+            focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : ""})
+    }
     
     // Track if update dialog is shown
     property bool updateDialogShown: false
@@ -50,15 +63,20 @@ Window {
         to: 0
         duration: 200
         easing.type: Easing.OutCubic
-        onStopped: {
-            if (root.isHiding && root.opacity <= 0.001) {
+        onRunningChanged: root.traceVisibility("launcher.hide-animation-running")
+        onFinished: {
+            root.traceVisibility("launcher.hide-animation-finished")
+            if (root.isHiding) {
                 if (escPressed) {
                     // ESC was pressed, do reset
+                    root.traceVisibility("launcher.before-clear-search")
                     searchModel.clearSearch()
+                    root.traceVisibility("launcher.before-reset-scroll")
                     searchWindowComponent.resetScrollPosition()
                     escPressed = false
                 }
                 root.hide()
+                root.traceVisibility("launcher.after-native-hide")
                 isHiding = false
                 root.isShowing = false
             }
@@ -93,6 +111,7 @@ Window {
     
     // Check for updates when window becomes visible (max once per 4 hours)
     onVisibleChanged: {
+        root.traceVisibility("launcher.visible-changed")
         if (visible && !isLoading) {
             updateChecker.checkForUpdatesIfNeeded()
         }
@@ -193,6 +212,7 @@ Window {
 
     // Hide when focus is lost (no reset, just hide with animation)
     onActiveChanged: {
+        root.traceVisibility("launcher.active-changed")
         if (active && !isLoading) {
             // Check manifest when app comes to foreground
             manifestChecker.checkIfNeeded()
@@ -209,8 +229,11 @@ Window {
     Connections {
         target: hotkey
         function onActivated() {
-            if (root.bootComplete)
+            if (root.bootComplete) {
+                if (!root.visible || root.opacity <= 0.001 || root.isHiding)
+                    root.launcherPreviewRequested()
                 toggleWindow()
+            }
         }
     }
 
@@ -284,6 +307,8 @@ Window {
     }
 
     function forceShowWindow() {
+        root.traceVisibility("launcher.force-show")
+        var revision = ++root.visibilityRevision
         hideAnimation.stop()
         root.isHiding = false
         root.isShowing = true
@@ -294,6 +319,9 @@ Window {
         // Activation can be ignored if requested in the same event that creates/shows
         // a native tool window, so repeat it on the next event-loop turn.
         Qt.callLater(function() {
+            root.traceVisibility("launcher.deferred-show")
+            if (revision !== root.visibilityRevision || root.isHiding)
+                return
             root.show()
             root.opacity = 1
             root.raise()
@@ -310,12 +338,41 @@ Window {
     }
 
     function hideWindow(resetAfterHide) {
+        root.traceVisibility("launcher.hide-request")
         if (!root.bootComplete || !root.visible || root.isHiding)
             return
+        ++root.visibilityRevision
+        root.launcherPreviewFinished()
+        root.traceVisibility("launcher.preview-end-sent")
         root.escPressed = resetAfterHide
         root.isShowing = false
         root.isHiding = true
         hideAnimation.restart()
+        root.traceVisibility("launcher.hide-animation-started")
+        hideTraceTimer.restart()
+    }
+
+    Timer {
+        id: hideTraceTimer
+        interval: 600
+        onTriggered: root.traceVisibility("launcher.hide-after-600ms")
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: root.visible && root.active && root.bootComplete &&
+                 !root.blockingModalVisible && !updateSuccessNotification.visible && !root.isHiding
+        onActivated: {
+            root.traceVisibility("launcher.escape-shortcut")
+            if (searchModel.searchQuery.length > 0) {
+                searchModel.clearSearch()
+                searchWindowComponent.refocusOnly()
+            } else {
+                root.hideWindow(true)
+            }
+        }
     }
 
     // Click outside to close (no reset, just hide with animation)
@@ -361,12 +418,20 @@ Window {
     }
     
     // Update Dialog overlay - blocks mouse events when dialog is visible
-    Rectangle {
+    Item {
         id: updateDialogOverlay
         anchors.fill: parent
-        color: settingsDialog.visible || shortcutDialog.visible ? "#99000000" : "transparent"
         visible: root.blockingModalVisible || updateSuccessNotification.visible
         z: 99
+
+        Rectangle {
+            x: searchWindowComponent.x
+            y: searchWindowComponent.y
+            width: searchWindowComponent.width
+            height: searchWindowComponent.height
+            radius: searchWindowComponent.radius
+            color: settingsDialog.visible || shortcutDialog.visible ? "#99000000" : "transparent"
+        }
         
         MouseArea {
             anchors.fill: parent

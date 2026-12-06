@@ -2,9 +2,7 @@
 
 #include "launchersettings.h"
 
-// Native chrome is the shipped implementation. Re-enabling custom chrome
-// requires an explicit source change, not a saved setting or environment flag.
-inline constexpr bool CustomBrowserWindowEnabled = false;
+inline constexpr bool CustomBrowserWindowEnabled = true;
 
 inline bool customBrowserWindowAvailable() {
     return CustomBrowserWindowEnabled;
@@ -13,4 +11,24 @@ inline bool customBrowserWindowAvailable() {
 inline bool customBrowserWindowEnabled() {
     return customBrowserWindowAvailable() &&
         LauncherSettings().value("customBrowserWindow", true).toBool();
+}
+
+inline int browserWindowMargin() {
+    return qMax(0, LauncherSettings().value("browserWindowMargin", 16).toInt());
+}
+
+inline int browserWindowHorizontalMargin() {
+    return qMax(0, LauncherSettings().value("browserWindowHorizontalMargin", browserWindowMargin()).toInt());
+}
+
+inline int browserWindowVerticalMargin() {
+    return qMax(0, LauncherSettings().value("browserWindowVerticalMargin", browserWindowMargin()).toInt());
+}
+
+inline bool browserHeaderHidden() {
+    return LauncherSettings().value("hideBrowserHeader", false).toBool();
+}
+
+inline int browserWindowOpacity() {
+    return qBound(30, LauncherSettings().value("browserWindowOpacity", 100).toInt(), 100);
 }

@@ -77,12 +77,66 @@ private slots:
         QCOMPARE(settings.status(), QSettings::NoError);
     }
 
+    void tabsStayInsidePaddedBackground() {
+        WeaponSearchModel model;
+        SettingsState state;
+        SettingsHotkey hotkey;
+        QQmlEngine engine;
+        for (const auto *name : {"trayIcon", "manifestChecker", "updateChecker"})
+            engine.rootContext()->setContextProperty(name, &state);
+        engine.rootContext()->setContextProperty("searchModel", &model);
+        engine.rootContext()->setContextProperty("hotkey", &hotkey);
+        engine.rootContext()->setContextProperty("appWindowHotkey", &hotkey);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QString(TEST_SOURCE_DIR) + "/tests/settings_harness.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        window->show();
+        auto *bar = root->findChild<QQuickItem *>("settingsTabs");
+        QVERIFY(bar);
+        for (int width : {600, 700, 900}) {
+            window->resize(width, 660);
+            QTest::qWait(250);
+            qreal right = 4;
+            for (const auto *name : {"settingsTab", "browserTab", "shortcutsTab"}) {
+                auto *tab = root->findChild<QQuickItem *>(name);
+                QVERIFY(tab);
+                const auto position = tab->mapToItem(bar, QPointF(0, 0));
+                QVERIFY(qAbs(position.y() - 4) < 0.1);
+                QVERIFY(qAbs(position.x() - right) < 1.1);
+                QCOMPARE(tab->height(), bar->height() - 8);
+                right = position.x() + tab->width() + 4;
+            }
+            QVERIFY(qAbs(right - bar->width()) < 1.1);
+        }
+        root->findChild<QQuickItem *>("settingsDialog")->setProperty("currentTab", 1);
+        QTest::qWait(150);
+        auto *margins = root->findChild<QQuickItem *>("marginsHoverSection");
+        QVERIFY(margins);
+        QTest::mouseMove(window, margins->mapToScene(QPointF(20, 20)).toPoint());
+        auto *background = qvariant_cast<QQuickItem *>(margins->property("background"));
+        QVERIFY(background);
+        QTRY_COMPARE(background->property("color").value<QColor>(), QColor("#252525"));
+        auto *slider = margins->findChild<QQuickItem *>("appearanceSliderControl");
+        QVERIFY(slider);
+        auto *handle = qvariant_cast<QQuickItem *>(slider->property("handle"));
+        auto *track = qvariant_cast<QQuickItem *>(slider->property("background"));
+        QVERIFY(handle && track);
+        QTest::mouseMove(window, handle->mapToScene(QPointF(10, 10)).toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(handle->property("color").value<QColor>(), QColor("#a6f5f1"), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(track->property("color").value<QColor>(), QColor("#777777"), 2000);
+        const QString output = QString(TEST_SOURCE_DIR) + "/build/webengine-fixed-qt6102/settings-tabs.png";
+        QVERIFY(QDir().mkpath(QString(TEST_SOURCE_DIR) + "/build/webengine-fixed-qt6102"));
+        QVERIFY(window->grabWindow().save(output));
+    }
+
     void preferencesDefaultOnAndPersistIndependently() {
         WeaponSearchModel first;
         QVERIFY(first.inAppBrowser());
         QVERIFY(first.openInPWA());
-        QVERIFY(!first.customWindowAvailable());
-        QVERIFY(!first.customBrowserWindow());
+        QVERIFY(first.customWindowAvailable());
+        QVERIFY(first.customBrowserWindow());
         first.setCustomBrowserWindow(false);
         first.setInAppBrowser(false);
         first.setOpenInPWA(false);
@@ -96,26 +150,74 @@ private slots:
         QVERIFY(!third.openInPWA());
         QVERIFY(!third.customBrowserWindow());
         third.setCustomBrowserWindow(true);
-        QVERIFY(!customBrowserWindowEnabled());
+        QVERIFY(customBrowserWindowEnabled());
     }
 
-    void internalWindowGateHidesSettingAndPreservesSavedPreference() {
+    void customWindowSourceGateIgnoresEnvironmentOverrides() {
         LauncherSettings settings;
         settings.setValue("customBrowserWindow", true);
         qputenv("GODROLL_BROWSER_CUSTOM_WINDOW", "0");
         WeaponSearchModel gated;
-        QVERIFY(!gated.customWindowAvailable());
-        QVERIFY(!gated.customBrowserWindow());
-        QVERIFY(!customBrowserWindowEnabled());
+        QVERIFY(gated.customWindowAvailable());
+        QVERIFY(gated.customBrowserWindow());
+        QVERIFY(customBrowserWindowEnabled());
         gated.setCustomBrowserWindow(true);
-        QVERIFY(!gated.customBrowserWindow());
+        QVERIFY(gated.customBrowserWindow());
         QCOMPARE(settings.value("customBrowserWindow").toBool(), true);
         qunsetenv("GODROLL_BROWSER_CUSTOM_WINDOW");
         WeaponSearchModel defaultGate;
-        QVERIFY(!defaultGate.customWindowAvailable());
-        QVERIFY(!defaultGate.customBrowserWindow());
+        QVERIFY(defaultGate.customWindowAvailable());
+        QVERIFY(defaultGate.customBrowserWindow());
         qputenv("GODROLL_BROWSER_CUSTOM_WINDOW", "1");
-        QVERIFY(!customBrowserWindowEnabled());
+        QVERIFY(customBrowserWindowEnabled());
+    }
+
+    void browserAppearancePersistsAndClamps() {
+        WeaponSearchModel first;
+        QVERIFY(!first.hideBrowserHeader());
+        first.setHideBrowserHeader(true);
+        QCOMPARE(first.windowMargin(), 16);
+        QCOMPARE(first.windowOpacity(), 100);
+        first.setWindowMargin(32);
+        first.setWindowOpacity(75);
+        WeaponSearchModel second;
+        QVERIFY(second.hideBrowserHeader());
+        QCOMPARE(second.windowMargin(), 32);
+        QCOMPARE(second.windowOpacity(), 75);
+        second.setWindowMargin(999);
+        second.setWindowOpacity(-1);
+        QCOMPARE(second.windowMargin(), 999);
+        QCOMPARE(second.horizontalWindowMargin(), 999);
+        QCOMPARE(second.verticalWindowMargin(), 999);
+        second.setBrowserMarginsLocked(false);
+        second.setHorizontalWindowMargin(10000);
+        second.setVerticalWindowMargin(20000);
+        WeaponSearchModel third;
+        QCOMPARE(third.horizontalWindowMargin(), 10000);
+        QCOMPARE(third.verticalWindowMargin(), 20000);
+        QCOMPARE(second.windowOpacity(), 30);
+        second.setWindowMargin(-1);
+        second.setWindowOpacity(999);
+        QCOMPARE(second.windowMargin(), 0);
+        QCOMPARE(second.windowOpacity(), 100);
+    }
+
+    void browserMarginLockPersistsAndLinksBothDirections() {
+        WeaponSearchModel model;
+        QVERIFY(model.browserMarginsLocked());
+        model.setHorizontalWindowMargin(120);
+        QCOMPARE(model.verticalWindowMargin(), 120);
+        model.setVerticalWindowMargin(200);
+        QCOMPARE(model.horizontalWindowMargin(), 200);
+        model.setBrowserMarginsLocked(false);
+        model.setVerticalWindowMargin(80);
+        QCOMPARE(model.horizontalWindowMargin(), 200);
+        WeaponSearchModel restored;
+        QVERIFY(!restored.browserMarginsLocked());
+        restored.setBrowserMarginsLocked(true);
+        QCOMPARE(restored.verticalWindowMargin(), 200);
+        WeaponSearchModel linked;
+        QVERIFY(linked.browserMarginsLocked());
     }
 
     void existingPreferencesWithoutBrowserSettingDefaultToEnabled() {
@@ -219,10 +321,48 @@ private slots:
         QVERIFY(!reloaded.inAppBrowser());
     }
 
+    void settingsSectionsAndDescriptions() {
+        WeaponSearchModel model;
+        SettingsState state;
+        SettingsHotkey launcher;
+        SettingsHotkey inventory;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("searchModel", &model);
+        engine.rootContext()->setContextProperty("trayIcon", &state);
+        engine.rootContext()->setContextProperty("manifestChecker", &state);
+        engine.rootContext()->setContextProperty("hotkey", &launcher);
+        engine.rootContext()->setContextProperty("appWindowHotkey", &inventory);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QString(TEST_SOURCE_DIR) + "/qml/SettingsPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        const auto item = [&](const char *name) { return page->findChild<QQuickItem *>(name); };
+        QVERIFY(item("startupSwitch")->isVisible());
+        QVERIFY(!item("inAppBrowserSwitch")->isVisible());
+        page->setProperty("currentTab", 1);
+        QVERIFY(!item("startupSwitch")->isVisible());
+        QVERIFY(item("inAppBrowserSwitch")->isVisible());
+        QVERIFY(item("hideBrowserHeaderSwitch")->isVisible());
+        QVERIFY(item("marginsLockButton")->property("checked").toBool());
+        model.setBrowserMarginsLocked(false);
+        QVERIFY(!item("marginsLockButton")->property("checked").toBool());
+        QCOMPARE(item("browserMarginSlider")->property("label").toString(), QString("Horizontal"));
+        QCOMPARE(item("browserVerticalMarginSlider")->property("label").toString(), QString("Vertical"));
+        QCOMPARE(item("browserMarginSlider")->property("from").toInt(), 0);
+        QCOMPARE(item("browserMarginSlider")->property("to").toInt(), 400);
+        QCOMPARE(item("browserVerticalMarginSlider")->property("to").toInt(), 400);
+        QVERIFY(item("browserMarginSlider")->property("description").toString().isEmpty());
+        QVERIFY(!item("browserOpacitySlider")->property("description").toString().isEmpty());
+        model.setCustomBrowserWindow(false);
+        QVERIFY(item("hideBrowserHeaderSwitch")->isVisible());
+        QVERIFY(!item("browserMarginSlider")->isVisible());
+        page->setProperty("currentTab", 2);
+        QVERIFY(item("globalShortcutButton")->isVisible());
+        QVERIFY(!item("hideBrowserHeaderSwitch")->isVisible());
+    }
+
     void launcherTabsInteractionAndRendering_data() {
         QTest::addColumn<bool>("customWindowAvailable");
-        QTest::newRow("internal-gate-off") << false;
-        QTest::newRow("native-default") << false;
+        QTest::newRow("custom-window-available") << true;
     }
 
     void launcherTabsInteractionAndRendering() {
@@ -268,10 +408,16 @@ private slots:
         auto *inventoryButton = item("inventoryShortcutButton");
         auto *page = item("settingsDialog");
         auto *settingsTab = item("settingsTab");
+        auto *browserTab = item("browserTab");
         auto *shortcutsTab = item("shortcutsTab");
         auto *weaponsPage = item("weaponsPage");
         QVERIFY(embedded && prefer && customWindow && inventoryButton);
-        QVERIFY(page && settingsTab && shortcutsTab && weaponsPage);
+        QVERIFY(page && settingsTab && browserTab && shortcutsTab && weaponsPage);
+        QVERIFY(!embedded->isVisible());
+        QVERIFY(item("startupSwitch")->isVisible());
+        click(browserTab);
+        QVERIFY(embedded->isVisible());
+        QVERIFY(!item("startupSwitch")->isVisible());
         QVERIFY(!weaponsPage->isEnabled());
         QVERIFY(!item("weaponsTab"));
         QVERIFY(!inventoryButton->isVisible());
@@ -313,7 +459,7 @@ private slots:
         QVERIFY(!embedded->isVisible());
         QVERIFY(!customWindow->isVisible());
         QVERIFY(!prefer->isVisible());
-        QCOMPARE(page->property("currentTab").toInt(), 1);
+        QCOMPARE(page->property("currentTab").toInt(), 2);
         inventory.shortcutText.clear();
         inventory.registered = false;
         emit inventory.changed();
@@ -374,7 +520,7 @@ private slots:
         QTRY_VERIFY(dialog->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->isVisible());
-        QCOMPARE(page->property("currentTab").toInt(), 1);
+        QCOMPARE(page->property("currentTab").toInt(), 2);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!page->isVisible());
         QVERIFY(weaponsPage->isEnabled());

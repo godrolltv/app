@@ -1,8 +1,10 @@
 #include "embeddedbrowserwindow.h"
 #include "browsertitlebar.h"
 #include "browserresize.h"
-#include "browsermaximizeoverlay.h"
 #include "browserwindowpreferences.h"
+#include "browsercontextmenu.h"
+#include "focustrace.h"
+#include <QContextMenuEvent>
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -41,6 +43,9 @@
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
+#include <QWebEngineHistory>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -86,6 +91,12 @@ bool isExternalWebUrl(const QUrl &url) {
 BrowserNavigationPolicy resolvedPolicy(BrowserNavigationPolicy policy) {
     if (!policy.isInternal) policy.isInternal = isInternalBrowserUrl;
     if (!policy.openExternal) policy.openExternal = QDesktopServices::openUrl;
+    if (!policy.routeExternalLinks) {
+        const auto trustedOrigin = policy.isInternal;
+        policy.isInternal = [trustedOrigin](const QUrl &url) {
+            return isExternalWebUrl(url) || trustedOrigin(url);
+        };
+    }
     return policy;
 }
 
@@ -128,10 +139,15 @@ public:
     std::function<void()> onExternalNavigation;
 
 protected:
-    bool acceptNavigationRequest(const QUrl &url, NavigationType, bool isMainFrame) override
+    bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override
     {
         // Subframes and network resources are not user page navigation.
         if (!isMainFrame) return true;
+        if (type == NavigationTypeBackForward && url == QUrl("about:blank") && m_hasWebNavigation) {
+            m_rejectedNavigation = true;
+            return false;
+        }
+        if (isExternalWebUrl(url)) m_hasWebNavigation = true;
         m_rejectedNavigation = !m_policy.isInternal(url);
         if (!m_rejectedNavigation) return true;
         if (isExternalWebUrl(url)) {
@@ -145,6 +161,7 @@ protected:
 private:
     BrowserNavigationPolicy m_policy;
     bool m_rejectedNavigation = false;
+    bool m_hasWebNavigation = false;
 };
 
 class BrowserView final : public QWebEngineView {
@@ -154,10 +171,23 @@ public:
     {
         auto *browserPage = new BrowserPage(profile, m_policy, this);
         setPage(browserPage);
+        QWebEngineScript nativeMarker;
+        nativeMarker.setName("Godroll.tv native browser marker");
+        nativeMarker.setInjectionPoint(QWebEngineScript::DocumentCreation);
+        nativeMarker.setWorldId(QWebEngineScript::MainWorld);
+        nativeMarker.setRunsOnSubFrames(false);
+        nativeMarker.setSourceCode("if (location.origin === 'https://godroll.tv') Object.defineProperty(window, '__godrollNativeBrowser', {value: true});");
+        page()->scripts().insert(nativeMarker);
         browserPage->onExternalNavigation = [this]() {
             if (isWindow() && parentWidget()) deleteLater();
         };
         page()->setBackgroundColor(QColor("#1a1a1a"));
+        connect(this, &QWebEngineView::loadFinished, this, [this](bool ok) {
+            if (!m_initialHistoryCleared && ok && isExternalWebUrl(url())) {
+                history()->clear(); // Drop warm-up entries, retain the current page.
+                m_initialHistoryCleared = true;
+            }
+        });
         settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
         settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
         connect(page(), &QWebEnginePage::windowCloseRequested, this, [this]() {
@@ -166,10 +196,20 @@ public:
     }
 
 protected:
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        auto *menu = createStandardContextMenu();
+        if (!menu) return;
+        menu->setParent(this, menu->windowFlags());
+        configureBrowserContextMenu(menu, [this]() { return url(); },
+                                    [](const QUrl &url) { return QDesktopServices::openUrl(url); }, page());
+        connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+        menu->popup(event->globalPos());
+        event->accept();
+    }
+
     QWebEngineView *createWindow(QWebEnginePage::WebWindowType) override
     {
-        // Resolve the popup's destination before showing it. External targets
-        // go to the default browser without flashing an empty internal window.
+        // Popups use the same resolved policy as redirects and normal links.
         auto *popup = new BrowserView(page()->profile(), m_policy, window());
         popup->setWindowFlags(Qt::Dialog);
         popup->setAttribute(Qt::WA_DeleteOnClose);
@@ -183,15 +223,18 @@ protected:
     }
 private:
     BrowserNavigationPolicy m_policy;
+    bool m_initialHistoryCleared = false;
 };
 
 class BrowserWindow final : public QMainWindow {
 public:
     BrowserWindow(QWebEngineProfile *profile, BrowserNavigationPolicy policy, const QString &name, const QString &title)
-        : m_view(new BrowserView(profile, std::move(policy), this)), m_stack(new QStackedWidget(this))
+        : QMainWindow(nullptr, (customBrowserWindowEnabled() || browserHeaderHidden() ? Qt::Tool : Qt::Window)
+                                  | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint),
+          m_view(new BrowserView(profile, std::move(policy), this)), m_stack(new QStackedWidget(this))
     {
-        if (m_customWindow) setWindowFlag(Qt::FramelessWindowHint);
-        setMinimumSize(560, 360);
+        if (m_frameless) setWindowFlag(Qt::FramelessWindowHint);
+        setMinimumSize(500, 500);
         setObjectName(name);
         setWindowTitle(title);
         connect(m_view, &QWebEngineView::titleChanged, this, &QWidget::setWindowTitle);
@@ -227,9 +270,12 @@ public:
         contentLayout->setSpacing(0);
         auto *titleBar = new BrowserTitleBar(this);
         titleBar->setMaximizeHandler([this]() { toggleMaximizedAnimated(); });
-        titleBar->setBeforeMoveHandler([this]() { finishMaximizeTransition(); });
+        titleBar->setBeforeMoveHandler([this]() {
+            finishMaximizeTransition();
+            if (m_marginMaximized) applyMaximizedState(false, false);
+        });
         contentLayout->addWidget(titleBar);
-        titleBar->setVisible(m_customWindow);
+        titleBar->setVisible(m_customWindow && !m_headerHidden);
         connect(m_view, &QWebEngineView::titleChanged, titleBar, [this, titleBar](const QString &pageTitle) {
             if (!m_loading) titleBar->setPageTitle(pageTitle);
         });
@@ -241,7 +287,41 @@ public:
         contentLayout->addWidget(origin);
         contentLayout->addWidget(m_stack, 1);
         setCentralWidget(container);
-        if (m_customWindow) {
+        if (m_headerHidden) m_headerlessClose = createBrowserCloseButton(this);
+        auto *escapePoll = new QTimer(this);
+        escapePoll->setInterval(150);
+        connect(escapePoll, &QTimer::timeout, this, [this]() {
+            if (m_escapePollPending || !hasNativeFocus() || m_loading) return;
+            const auto url = m_view->url();
+            if (url.scheme() != "https" || url.host() != "godroll.tv" || url.port(443) != 443) return;
+            m_escapePollPending = true;
+            const auto generation = m_escapeGeneration;
+            const QPointer<BrowserWindow> guard(this);
+            m_view->page()->runJavaScript(QStringLiteral(R"JS((() => {
+                const bridge = window.__godrollLauncherEscape;
+                if (bridge?.version !== 1) return null;
+                const state = bridge.state();
+                return {...state, close: bridge.consumeCloseRequest()};
+            })())JS"), [guard, generation, url](const QVariant &result) {
+                if (!guard) return;
+                guard->m_escapePollPending = false;
+                if (generation != guard->m_escapeGeneration || url != guard->m_view->url()) return;
+                const auto state = result.toMap();
+                if (state.value("close").toBool())
+                    writeFocusTrace("browser.escape-request", {{"window", guard->objectName()},
+                        {"nativeFocus", guard->hasNativeFocus()}, {"loading", guard->m_loading},
+                        {"generation", qint64(generation)}, {"inputFocused", state.value("inputFocused").toBool()},
+                        {"safeToClose", state.value("safeToClose").toBool()}});
+                const bool known = state.value("version").toInt() == 1;
+                guard->setProperty("browserEscapeStateKnown", known);
+                guard->setProperty("browserInputFocused", known && state.value("inputFocused").toBool());
+                guard->setProperty("browserEscapeSafe", known && state.value("safeToClose").toBool());
+                if (known && state.value("close").toBool() && !guard->m_loading && guard->hasNativeFocus())
+                    guard->close();
+            });
+        });
+        escapePoll->start();
+        if (m_frameless) {
             for (const auto edges : {Qt::Edges(Qt::LeftEdge), Qt::Edges(Qt::RightEdge),
                      Qt::Edges(Qt::TopEdge), Qt::Edges(Qt::BottomEdge),
                      Qt::LeftEdge | Qt::TopEdge, Qt::RightEdge | Qt::TopEdge,
@@ -257,17 +337,19 @@ public:
         connect(&m_visibility, &QVariantAnimation::finished, this, [this]() { finishVisibility(); });
         m_maximizeAnimation.setObjectName("browserMaximizeAnimation");
         m_maximizeAnimation.setParent(this);
-        m_maximizeAnimation.setDuration(180);
+        m_maximizeAnimation.setDuration(220);
         m_maximizeAnimation.setEasingCurve(QEasingCurve::OutCubic);
         connect(&m_maximizeAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
-            if (m_maximizePending && m_maximizeOverlay)
-                m_maximizeOverlay->setFrame(value.toRect());
+            if (m_maximizePending && !m_applyingMaximize) {
+                QScopedValueRollback<bool> guard(m_applyingMaximize, true);
+                setGeometry(value.toRect());
+            }
         });
         connect(&m_maximizeAnimation, &QVariantAnimation::finished, this, [this]() { finishMaximizeTransition(); });
         m_maximizeDeadline.setObjectName("browserMaximizeDeadline");
         m_maximizeDeadline.setParent(this);
         m_maximizeDeadline.setSingleShot(true);
-        m_maximizeDeadline.setInterval(350);
+        m_maximizeDeadline.setInterval(450);
         connect(&m_maximizeDeadline, &QTimer::timeout, this, [this]() { finishMaximizeTransition(); });
         connect(m_view, &QWebEngineView::urlChanged, origin, [origin](const QUrl &url) {
             const bool trusted = url.scheme() == "https" && url.host() == "godroll.tv" &&
@@ -280,6 +362,9 @@ public:
                 [this, error, titleBar](const QWebEngineLoadingInfo &info) {
             switch (info.status()) {
             case QWebEngineLoadingInfo::LoadStartedStatus:
+                ++m_escapeGeneration;
+                setProperty("browserEscapeStateKnown", false);
+                setProperty("browserEscapeSafe", false);
                 m_routerPending = false;
                 m_loading = true;
                 titleBar->setPageTitle({});
@@ -347,7 +432,7 @@ public:
         m_saveGeometryTimer.setSingleShot(true);
         m_saveGeometryTimer.setInterval(250);
         connect(&m_saveGeometryTimer, &QTimer::timeout, this, [this]() {
-            if (!isVisible() || isMaximized() || isMinimized() || isFullScreen() ||
+            if (!isVisible() || isBrowserMaximized() || isMinimized() || isFullScreen() ||
                 m_maximizePending || m_applyingMaximize || m_applyingVisibility) return;
 #ifdef Q_OS_WIN
             if (QGuiApplication::platformName() == "windows") {
@@ -371,10 +456,10 @@ public:
                 if (m_savedRestoreBounds == display->availableGeometry()) m_hasRestoreBounds = false;
         }
         m_maximizeRestoreBounds = m_hasRestoreBounds ? onScreenBounds(m_savedRestoreBounds)
-            : BrowserResize::defaultRestoredBounds(screen()->availableGeometry());
+            : BrowserResize::defaultRestoredBounds(screen()->geometry());
         {
             QScopedValueRollback<bool> guard(m_applyingMaximize, true);
-            setMinimumSize(qMin(560, m_maximizeRestoreBounds.width()), qMin(360, m_maximizeRestoreBounds.height()));
+            setMinimumSize(500, 500);
             setGeometry(m_maximizeRestoreBounds);
         }
     }
@@ -458,12 +543,61 @@ public:
     bool isLoading() const { return m_loading || m_routerPending; }
     void focusPage() { m_view->setFocus(Qt::OtherFocusReason); }
     bool wantsVisible() const { return m_targetVisible && isVisible() && !isMinimized(); }
+    bool headerHidden() const { return m_headerHidden; }
+    bool hasNativeFocus() const {
+        if (!isVisible()) return false;
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() == "windows")
+            return GetForegroundWindow() == reinterpret_cast<HWND>(winId());
+#endif
+        return QGuiApplication::applicationState() == Qt::ApplicationActive && isActiveWindow();
+    }
+    bool isBrowserMaximized() const { return m_marginMaximized || isMaximized(); }
+    Qt::WindowStates browserWindowState() const {
+        return windowState() | (m_marginMaximized ? Qt::WindowMaximized : Qt::WindowNoState);
+    }
+
+    void settleForRecreation() {
+        finishMaximizeTransition();
+    }
+
+    void refreshAppearance() {
+        finishMaximizeTransition();
+        const bool maximized = isBrowserMaximized();
+        const int previousMargin = m_windowMargin;
+        const int previousVerticalMargin = m_verticalMargin;
+        m_windowMargin = m_customWindow ? browserWindowHorizontalMargin() : 0;
+        m_verticalMargin = m_customWindow ? browserWindowVerticalMargin() : 0;
+        m_windowOpacity = m_customWindow ? browserWindowOpacity() / 100.0 : 1.0;
+        if (m_headerHidden || ((m_windowMargin != previousMargin || m_verticalMargin != previousVerticalMargin) && maximized))
+            applyMaximizedState(true, isMinimized());
+        if (m_visibility.state() == QAbstractAnimation::Running) applyVisibilityFrame();
+        else setWindowOpacity(m_windowOpacity);
+        updateWindowShape();
+    }
+
+    void restoreRecreatedWindow(const QRect &bounds, Qt::WindowStates state, bool visible, QScreen *targetScreen) {
+        m_everShown = true;
+        m_restoreState = state & ~Qt::WindowMinimized;
+        if (targetScreen) {
+            winId();
+            windowHandle()->setScreen(targetScreen);
+        }
+        prepareNativeFrame();
+        setGeometry(onScreenBounds(bounds));
+        if (!state.testFlag(Qt::WindowMaximized)) {
+            m_maximizeRestoreBounds = onScreenBounds(bounds);
+            m_hasRestoreBounds = true;
+        }
+        applyMaximizedState(state.testFlag(Qt::WindowMaximized), false);
+        if (visible) reveal();
+    }
 
     void reveal()
     {
         if (m_targetVisible && isVisible() && !isMinimized()) {
             finishMaximizeTransition();
-            setWindowOpacity(1);
+            setWindowOpacity(m_windowOpacity);
             constrainRestoredWindow();
             return; // Raising an existing window must preserve the user's size.
         }
@@ -477,9 +611,10 @@ public:
             prepareNativeFrame();
             if (!m_everShown) {
                 m_everShown = true;
-                showMaximized();
+                applyMaximizedState(true, false);
+                show();
             } else {
-                if (isMinimized()) setWindowState(m_restoreState);
+                if (isMinimized()) applyMaximizedState(m_restoreState.testFlag(Qt::WindowMaximized), false);
                 constrainRestoredWindow();
                 show();
             }
@@ -489,6 +624,7 @@ public:
 
 protected:
     void hideEvent(QHideEvent *event) override {
+        ++m_escapeGeneration;
         QMainWindow::hideEvent(event);
         // Also clean up if the OS hides the owner instead of using closeEvent.
         if (!m_applyingMaximize) finishMaximizeTransition();
@@ -512,6 +648,11 @@ protected:
     void changeEvent(QEvent *event) override
     {
         QMainWindow::changeEvent(event);
+        if (event->type() == QEvent::ActivationChange && !hasNativeFocus()) {
+            ++m_escapeGeneration;
+            setProperty("browserEscapeSafe", false);
+            m_view->page()->runJavaScript("window.__godrollLauncherEscape?.consumeCloseRequest?.()");
+        }
         if (event->type() == QEvent::WindowStateChange) {
             const auto oldState = static_cast<QWindowStateChangeEvent *>(event)->oldState();
             traceWindowState("state-event", int(oldState));
@@ -532,7 +673,14 @@ protected:
             }
             const auto restored = isMinimized()
                 ? oldState : windowState();
-            m_restoreState = restored & (Qt::WindowMaximized | Qt::WindowFullScreen);
+            m_restoreState = m_marginMaximized ? Qt::WindowMaximized
+                : restored & (Qt::WindowMaximized | Qt::WindowFullScreen);
+            if (windowType() == Qt::Tool && isMaximized() && !m_applyingMaximize) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (isMaximized() && !m_applyingMaximize && !m_maximizePending)
+                        applyMaximizedState(true, isMinimized());
+                });
+            }
             updateWindowShape();
             updateResizeHandles();
             if (!m_applyingVisibility && isMinimized() && m_visibility.state() == QAbstractAnimation::Running)
@@ -552,7 +700,7 @@ private:
 #ifdef Q_OS_WIN
         // Frameless Qt windows can lack WS_THICKFRAME. Hit-test codes alone
         // cannot make such a window resizable by the Windows window manager.
-        if (m_customWindow && QGuiApplication::platformName() == "windows") {
+        if (m_frameless && QGuiApplication::platformName() == "windows") {
             const auto hwnd = reinterpret_cast<HWND>(winId());
             const auto current = GetWindowLongPtr(hwnd, GWL_STYLE);
             const auto desired = current | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
@@ -569,28 +717,42 @@ protected:
 #ifdef Q_OS_WIN
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override
     {
-        if (!m_customWindow) return QMainWindow::nativeEvent(type, message, result);
         auto *msg = static_cast<MSG *>(message);
-        if (msg->message == WM_GETMINMAXINFO) {
+        if (msg->message == WM_SYSCOMMAND && windowType() == Qt::Tool) {
+            const auto command = msg->wParam & 0xfff0;
+            if (command == SC_MAXIMIZE || (command == SC_RESTORE && m_marginMaximized && !isMinimized())) {
+                QTimer::singleShot(0, this, [this, command]() {
+                    if ((command == SC_MAXIMIZE) != isBrowserMaximized()) toggleMaximizedAnimated();
+                });
+                *result = 0;
+                return true;
+            }
+        }
+        if (msg->message == WM_GETMINMAXINFO && windowType() == Qt::Tool) {
             MONITORINFO monitor{sizeof(MONITORINFO)};
             if (GetMonitorInfo(MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
                 auto *limits = reinterpret_cast<MINMAXINFO *>(msg->lParam);
-                limits->ptMaxPosition = {monitor.rcWork.left - monitor.rcMonitor.left,
-                                         monitor.rcWork.top - monitor.rcMonitor.top};
-                limits->ptMaxSize = {monitor.rcWork.right - monitor.rcWork.left,
-                                     monitor.rcWork.bottom - monitor.rcWork.top};
+                const LONG margin = qRound(qMin<qreal>(m_windowMargin,
+                    qMax<qreal>(0, (monitor.rcMonitor.right - monitor.rcMonitor.left) / devicePixelRatioF() - minimumWidth()) / 2) * devicePixelRatioF());
+                const LONG verticalMargin = qRound(qMin<qreal>(m_verticalMargin,
+                    qMax<qreal>(0, (monitor.rcMonitor.bottom - monitor.rcMonitor.top) / devicePixelRatioF() - minimumHeight()) / 2) * devicePixelRatioF());
+                // Tool windows use the entire monitor, including the taskbar area.
+                limits->ptMaxPosition = {margin, verticalMargin};
+                limits->ptMaxSize = {monitor.rcMonitor.right - monitor.rcMonitor.left - 2 * margin,
+                                     monitor.rcMonitor.bottom - monitor.rcMonitor.top - 2 * verticalMargin};
                 limits->ptMinTrackSize = {qRound(minimumWidth() * devicePixelRatioF()),
                                           qRound(minimumHeight() * devicePixelRatioF())};
                 *result = 0;
                 return true;
             }
         }
+        if (!m_frameless) return QMainWindow::nativeEvent(type, message, result);
         if (msg->message == WM_ENTERSIZEMOVE && m_visibility.state() == QAbstractAnimation::Running)
             cancelVisibilityForUser();
         if (msg->message == WM_ENTERSIZEMOVE && m_maximizePending) {
             finishMaximizeTransition();
         }
-        if (msg->message == WM_SETCURSOR && !isMaximized() && !isFullScreen() &&
+        if (msg->message == WM_SETCURSOR && !isBrowserMaximized() && !isFullScreen() &&
             m_visibility.state() != QAbstractAnimation::Running && !m_maximizePending) {
             LPCTSTR cursor = nullptr;
             switch (LOWORD(msg->lParam)) {
@@ -616,7 +778,7 @@ protected:
             *result = 0;
             return true;
         }
-        if (msg->message == WM_NCHITTEST && !isMaximized() && !isFullScreen() &&
+        if (msg->message == WM_NCHITTEST && !isBrowserMaximized() && !isFullScreen() &&
             m_visibility.state() != QAbstractAnimation::Running && !m_maximizePending) {
             RECT bounds;
             GetWindowRect(msg->hwnd, &bounds);
@@ -639,6 +801,8 @@ protected:
 
     void closeEvent(QCloseEvent *event) override
     {
+        writeFocusTrace("browser.close", {{"window", objectName()}, {"visible", isVisible()},
+                         {"targetVisible", m_targetVisible}, {"nativeFocus", hasNativeFocus()}});
         // A visibility toggle completes an explicitly requested maximize, but
         // never starts a resize transition or changes a settled window's size.
         finishMaximizeTransition();
@@ -710,24 +874,24 @@ private:
     QRect onScreenBounds(const QRect &bounds) const {
         QList<QRect> workAreas;
         for (const auto *display : QGuiApplication::screens())
-            workAreas.append(display->availableGeometry());
+            workAreas.append(display->geometry());
         return BrowserResize::constrainedBounds(bounds, workAreas);
     }
 
     void constrainRestoredWindow() {
-        if (isMaximized() || isMinimized() || isFullScreen() || m_maximizePending) return;
+        if (isBrowserMaximized() || isMinimized() || isFullScreen() || m_maximizePending) return;
         const QRect bounded = onScreenBounds(geometry());
         if (bounded == geometry()) return;
         traceWindowState("offscreen-recovery");
         // Extremely small work areas still need the whole window reachable.
-        setMinimumSize(qMin(560, bounded.width()), qMin(360, bounded.height()));
+        setMinimumSize(500, 500);
         setGeometry(bounded);
         m_maximizeRestoreBounds = bounded;
     }
 
     void rememberRestoredGeometry() {
         if (isVisible() && m_everShown && !m_applyingVisibility &&
-            !m_maximizePending && !m_applyingMaximize && !isMaximized() &&
+            !m_maximizePending && !m_applyingMaximize && !isBrowserMaximized() &&
             !isMinimized() && !isFullScreen()) {
             // Read the rectangle only after state/geometry notifications settle;
             // transient maximized dimensions must not replace normal bounds.
@@ -740,20 +904,20 @@ private:
         traceWindowState("toggle-request");
         if (m_visibility.state() == QAbstractAnimation::Running)
             cancelVisibilityForUser();
-        const QRect start = m_maximizeOverlay ? m_maximizeOverlay->frame() : geometry();
+        const QRect start = geometry();
         if (m_maximizePending) {
             m_maximizeAnimation.stop();
             m_maximizeTarget = !m_maximizeTarget;
         } else {
-            m_maximizeTarget = !isMaximized();
+            m_maximizeTarget = !isBrowserMaximized();
             // Only a settled normal window may replace the restore rectangle.
-            if (!isMaximized()) {
+            if (!isBrowserMaximized()) {
                 m_maximizeRestoreBounds = geometry();
                 m_hasRestoreBounds = true;
                 saveRestoredGeometry();
             } else if (!m_hasRestoreBounds || !m_maximizeRestoreBounds.isValid())
                 // Use the current monitor, not the one used by hidden warm-up.
-                m_maximizeRestoreBounds = BrowserResize::defaultRestoredBounds(screen()->availableGeometry());
+                m_maximizeRestoreBounds = BrowserResize::defaultRestoredBounds(screen()->geometry());
         }
         m_maximizePending = true;
         traceWindowState("toggle-target");
@@ -768,26 +932,19 @@ private:
             finishMaximizeTransition();
             return;
         }
-        const QRect destination = m_maximizeTarget
-            ? BrowserResize::maximizedBounds(screen()->availableGeometry()) : m_maximizeRestoreBounds;
-        if (!m_maximizeOverlay) {
-            const QPixmap snapshot = grab();
-            if (snapshot.isNull()) {
-                finishMaximizeTransition();
-                return;
-            }
-            m_maximizeOverlay = std::make_unique<BrowserMaximizeOverlay>(this, snapshot,
-                start.united(BrowserResize::maximizedBounds(screen()->availableGeometry()))
-                     .united(m_maximizeRestoreBounds));
-            m_maximizeOverlay->setFrame(start);
-            m_maximizeOverlay->finishRequested = [this]() { finishMaximizeTransition(); };
-            if (isVisible()) {
-                m_maximizeOverlay->show();
-                m_maximizeOverlay->raise();
-                // Keep a nonzero native alpha: zero makes the real window
-                // click-through on Windows and can leave input on another app.
-                setWindowOpacity(1.0 / 255);
-            }
+        const QRect destination = m_maximizeTarget ? maximizedWindowBounds() : m_maximizeRestoreBounds;
+        {
+            QScopedValueRollback<bool> guard(m_applyingMaximize, true);
+            // Animate the actual client rectangle. Native maximized windows
+            // must first become normal without changing the starting bounds.
+            m_marginMaximized = false;
+#ifdef Q_OS_WIN
+            if (isMaximized() && isVisible() && QGuiApplication::platformName() == "windows")
+                ShowWindow(reinterpret_cast<HWND>(winId()), SW_SHOWNOACTIVATE);
+#endif
+            setWindowState(Qt::WindowNoState);
+            setGeometry(start);
+            setProperty("browserMarginMaximized", false);
         }
         {
             const QSignalBlocker blocker(&m_maximizeAnimation);
@@ -796,6 +953,27 @@ private:
         }
         m_maximizeAnimation.start();
         m_maximizeDeadline.start();
+        updateResizeHandles();
+    }
+
+    void applyMaximizedState(bool maximize, bool keepMinimized) {
+        QScopedValueRollback<bool> guard(m_applyingMaximize, true);
+        // All Tool windows use explicit monitor geometry, including zero margin.
+        // Native maximization can reapply the taskbar work area asynchronously.
+        // Standard windows retain the platform's normal maximization behavior.
+        const QRect destination = maximize ? maximizedWindowBounds() : m_maximizeRestoreBounds;
+        m_marginMaximized = maximize && windowType() == Qt::Tool;
+        const auto nativeState = maximize && !m_marginMaximized ? Qt::WindowMaximized : Qt::WindowNoState;
+#ifdef Q_OS_WIN
+        if (m_frameless && isVisible() && !keepMinimized && QGuiApplication::platformName() == "windows") {
+            ShowWindow(reinterpret_cast<HWND>(winId()), nativeState == Qt::WindowMaximized ? SW_MAXIMIZE : SW_SHOWNOACTIVATE);
+        }
+#endif
+        setWindowState(nativeState | (keepMinimized ? Qt::WindowMinimized : Qt::WindowNoState));
+        if (nativeState == Qt::WindowNoState) setGeometry(destination);
+        m_restoreState = maximize ? Qt::WindowMaximized : Qt::WindowNoState;
+        setProperty("browserMarginMaximized", m_marginMaximized);
+        updateWindowShape();
         updateResizeHandles();
     }
 
@@ -808,34 +986,15 @@ private:
         m_maximizeAnimation.stop();
         m_maximizeDeadline.stop();
         m_maximizeRestoreBounds = onScreenBounds(m_maximizeRestoreBounds);
-        setMinimumSize(qMin(560, m_maximizeRestoreBounds.width()), qMin(360, m_maximizeRestoreBounds.height()));
-        // Commit the real window state only once, after the snapshot transition.
-        // There are no intermediate viewport sizes for Chromium to lay out.
-        const Qt::WindowStates target = m_maximizeTarget ? Qt::WindowMaximized : Qt::WindowNoState;
-#ifdef Q_OS_WIN
-        if (m_customWindow && wasVisible && !keepMinimized && QGuiApplication::platformName() == "windows") {
-            // Frameless Qt state can diverge from the HWND's maximize state.
-            // Commit the native transition first; only then synchronize Qt and
-            // apply normal geometry. Never show a hidden/minimized window here.
-            const auto hwnd = reinterpret_cast<HWND>(winId());
-            ShowWindow(hwnd, m_maximizeTarget ? SW_MAXIMIZE : SW_SHOWNOACTIVATE);
-            traceWindowState("after-native-state");
-        }
-#endif
-        setWindowState(target | (keepMinimized ? Qt::WindowMinimized : Qt::WindowNoState));
-        traceWindowState("after-set-state");
-        if (!m_maximizeTarget && geometry() != m_maximizeRestoreBounds)
-            setGeometry(m_maximizeRestoreBounds);
+        setMinimumSize(500, 500);
+        applyMaximizedState(m_maximizeTarget, keepMinimized);
         traceWindowState("after-set-geometry");
         if (wasVisible && !keepMinimized) show();
-        m_restoreState = target;
         m_maximizePending = false;
         setProperty("browserMaximizeTarget", QVariant());
         updateWindowShape();
         updateResizeHandles();
-        setWindowOpacity(1);
-        if (m_maximizeOverlay) m_maximizeOverlay->hide();
-        m_maximizeOverlay.reset();
+        setWindowOpacity(m_windowOpacity);
         if (centralWidget() && centralWidget()->layout()) centralWidget()->layout()->activate();
         bool restoreConfirmed = !m_maximizeTarget && !keepMinimized && !isMaximized() &&
             !isMinimized() && geometry() == m_maximizeRestoreBounds;
@@ -844,7 +1003,7 @@ private:
             const auto hwnd = reinterpret_cast<HWND>(winId());
             RECT bounds{};
             restoreConfirmed = !IsZoomed(hwnd) && !IsIconic(hwnd) && GetWindowRect(hwnd, &bounds);
-            if (restoreConfirmed && m_customWindow)
+            if (restoreConfirmed && m_frameless)
                 restoreConfirmed = qAbs(bounds.right - bounds.left - qRound(width() * devicePixelRatioF())) <= 1 &&
                     qAbs(bounds.bottom - bounds.top - qRound(height() * devicePixelRatioF())) <= 1;
         }
@@ -863,7 +1022,7 @@ private:
     }
 
     void updateWindowShape() {
-        if (!m_customWindow || isMaximized() || isFullScreen()) {
+        if (!m_frameless || (isMaximized() && m_windowMargin == 0 && m_verticalMargin == 0) || isFullScreen()) {
             if (!mask().isEmpty()) clearMask();
             return;
         }
@@ -904,14 +1063,14 @@ private:
     void applyVisibilityFrame() {
         // Visibility shortcuts never resize, move, restore or maximize an
         // existing window. Native geometry changes also relayout Chromium.
-        setWindowOpacity(m_progress);
+        setWindowOpacity(m_progress * m_windowOpacity);
     }
 
     void finishVisibility() {
         QScopedValueRollback<bool> guard(m_applyingVisibility, true);
         m_progress = m_targetVisible ? 1 : 0;
         if (!m_targetVisible) hide();
-        setWindowOpacity(1);
+        setWindowOpacity(m_windowOpacity);
         updateResizeHandles();
     }
 
@@ -919,11 +1078,15 @@ private:
         m_visibility.stop();
         m_targetVisible = isVisible();
         m_progress = 1;
-        setWindowOpacity(1);
+        setWindowOpacity(m_windowOpacity);
         updateResizeHandles();
     }
 
     void updateResizeHandles() {
+        if (m_headerlessClose) {
+            m_headerlessClose->move(width() - m_headerlessClose->width() - 8, 8);
+            m_headerlessClose->raise();
+        }
         const int edge = BrowserResize::Edge, corner = BrowserResize::Corner;
         const QRect areas[] = {
             {0, corner, edge, qMax(0, height() - 2 * corner)},
@@ -933,7 +1096,7 @@ private:
             {0, 0, corner, corner}, {width() - corner, 0, corner, corner},
             {0, height() - corner, corner, corner}, {width() - corner, height() - corner, corner, corner}
         };
-        const bool enabled = m_customWindow && !isMaximized() && !isFullScreen() &&
+        const bool enabled = m_frameless && !isBrowserMaximized() && !isFullScreen() &&
             m_visibility.state() != QAbstractAnimation::Running && !m_maximizePending;
         for (int i = 0; i < m_resizeHandles.size(); ++i) {
             m_resizeHandles[i]->setGeometry(areas[i]);
@@ -942,13 +1105,27 @@ private:
         }
     }
 
+    QRect maximizedWindowBounds() const {
+        const QRect bounds = screen()->geometry();
+        const int margin = qMin(m_windowMargin, qMax(0, (bounds.width() - minimumWidth()) / 2));
+        const int verticalMargin = qMin(m_verticalMargin, qMax(0, (bounds.height() - minimumHeight()) / 2));
+        return bounds.adjusted(margin, verticalMargin, -margin, -verticalMargin);
+    }
+
     BrowserView *m_view;
+    QWidget *m_headerlessClose = nullptr;
+    bool m_escapePollPending = false;
+    quint64 m_escapeGeneration = 0;
     QStackedWidget *m_stack;
     const bool m_customWindow = customBrowserWindowEnabled();
+    const bool m_headerHidden = browserHeaderHidden();
+    const bool m_frameless = m_customWindow || m_headerHidden;
+    int m_windowMargin = m_customWindow ? browserWindowHorizontalMargin() : 0;
+    int m_verticalMargin = m_customWindow ? browserWindowVerticalMargin() : 0;
+    qreal m_windowOpacity = m_customWindow ? browserWindowOpacity() / 100.0 : 1.0;
     QList<ResizeHandle *> m_resizeHandles;
     QVariantAnimation m_visibility;
     QVariantAnimation m_maximizeAnimation;
-    std::unique_ptr<BrowserMaximizeOverlay> m_maximizeOverlay;
     QTimer m_maximizeDeadline;
     QTimer m_saveGeometryTimer;
     qint64 m_traceUntil = 0;
@@ -962,6 +1139,7 @@ private:
     bool m_targetVisible = false;
     Qt::WindowStates m_restoreState = Qt::WindowMaximized;
     bool m_everShown = false;
+    bool m_marginMaximized = false;
     bool m_applyingVisibility = false;
     QUrl m_requestedUrl;
     quint64 m_routerRequest = 0;
@@ -1018,13 +1196,61 @@ public:
         return m_window && m_window->wantsVisible();
     }
     bool isForeground() const override {
-        return isVisible() && QApplication::activeWindow() == m_window.get();
+        if (!isVisible()) return false;
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() == "windows")
+            return GetForegroundWindow() == reinterpret_cast<HWND>(m_window->winId());
+#endif
+        return QGuiApplication::applicationState() == Qt::ApplicationActive &&
+               QApplication::activeWindow() == m_window.get();
     }
     void closeWindow() override {
         if (m_window)
             m_window->close();
     }
+    void refreshAppearance() override {
+        if (m_window) m_window->refreshAppearance();
+    }
+    bool recreateWindow() override {
+        if (!m_window) return true;
+        m_window->settleForRecreation();
+        const bool visible = m_window->wantsVisible();
+        const QRect bounds = m_window->geometry();
+        auto state = m_window->browserWindowState();
+        const QPointer<QScreen> targetScreen = m_window->screen();
+        // A headerless window has no title-bar move/restore affordance. Keep it
+        // maximized across style changes; native header restoration also needs
+        // fresh bounds rather than the previous non-client rectangle.
+        if (browserHeaderHidden() ||
+            (!customBrowserWindowEnabled() && m_window->headerHidden() != browserHeaderHidden()))
+            state = Qt::WindowMaximized;
+        const QUrl destination = m_window->isLoading()
+            ? m_window->requestedUrl() : m_window->currentUrl();
+        m_window.reset();
+        if (!ensureWindow()) return false;
+        if (destination.isValid() && !destination.isEmpty())
+            m_window->navigate(destination);
+        m_window->restoreRecreatedWindow(bounds, state, visible, targetScreen.data());
+        return true;
+    }
     void navigate(const QUrl &url) override { m_window->navigate(url); }
+    bool showExistingToolWindowWithoutActivation() override {
+        if (!m_window || m_window->windowType() != Qt::Tool ||
+            m_window->requestedUrl().isEmpty() || m_window->requestedUrl() == QUrl("about:blank"))
+            return false;
+        const bool previous = m_window->testAttribute(Qt::WA_ShowWithoutActivating);
+        m_window->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        m_window->reveal();
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() == "windows")
+            SetWindowPos(reinterpret_cast<HWND>(m_window->winId()), HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        else
+#endif
+            m_window->raise();
+        m_window->setAttribute(Qt::WA_ShowWithoutActivating, previous);
+        return true;
+    }
     void showMaximizedAndActivate() override
     {
         m_window->reveal();

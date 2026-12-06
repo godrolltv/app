@@ -28,6 +28,7 @@
 #include "browserlauncher.h"
 #include "embeddedbrowserwindow.h"
 #include "browserprocess.h"
+#include "focustrace.h"
 #include "browserpreparingwindow.h"
 #include "weaponloader.h"
 #include "trayicon.h"
@@ -173,6 +174,10 @@ int main(int argc, char *argv[])
     app.setApplicationDisplayName("Godroll.tv Launcher");
     app.setApplicationVersion(APP_VERSION);
     app.setOrganizationName("Godroll.tv");
+    FocusTrace focusTrace(&app);
+    app.installEventFilter(&focusTrace);
+    writeFocusTrace("process.started", {{"executable", QCoreApplication::applicationFilePath()},
+                    {"browserHost", app.arguments().contains("--browser-host")}});
     app.setQuitOnLastWindowClosed(false); // Keep running in background
 
     // Browser helpers have their own GUI thread and never register the launcher
@@ -412,6 +417,8 @@ int main(int argc, char *argv[])
     std::unique_ptr<BrowserPreparingWindow> browserPreparing;
     QPointer<QQuickWindow> browserPreparingOwner;
     BrowserProcessController browserProcess;
+    QObject::connect(&searchModel, &WeaponSearchModel::weaponSelected,
+                     &browserProcess, &BrowserProcessController::detachLauncherPreview);
     QObject::connect(&browserProcess, &BrowserProcessController::preparingChanged,
                      &app, [&browserPreparing, &browserPreparingOwner](bool preparing) {
         if (browserPreparingOwner) browserPreparingOwner->setProperty("browserPreparingVisible", preparing);
@@ -456,6 +463,13 @@ int main(int argc, char *argv[])
         if (trayIcon.isBootComplete() && searchModel.inAppBrowser()) browserProcess.warmUp();
     });
     updateAppWindowHotkeyStatus();
+
+    QObject::connect(&searchModel, &WeaponSearchModel::customBrowserWindowChanged,
+                     &browserProcess, &BrowserProcessController::refreshWindowStyle);
+    QObject::connect(&searchModel, &WeaponSearchModel::hideBrowserHeaderChanged,
+                     &browserProcess, &BrowserProcessController::refreshWindowStyle);
+    QObject::connect(&searchModel, &WeaponSearchModel::browserAppearanceChanged,
+                     &browserProcess, &BrowserProcessController::refreshWindowAppearance);
 
     setBootStage("Checking app services...");
     UpdateChecker updateChecker;
@@ -550,6 +564,12 @@ int main(int argc, char *argv[])
 
     setBootStage("Preparing the launcher...");
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("focusTrace", &focusTrace);
+    QObject::connect(&engine, &QQmlEngine::warnings, &focusTrace, [](const QList<QQmlError> &errors) {
+        for (const auto &error : errors)
+            writeFocusTrace("qml.warning", {{"message", error.description()},
+                            {"file", error.url().toString()}, {"line", error.line()}});
+    });
     
     // Expose C++ objects to QML
     engine.rootContext()->setContextProperty("searchModel", &searchModel);
@@ -582,12 +602,18 @@ int main(int argc, char *argv[])
         browserPreparingOwner = mainWindow;
         trayIcon.setMainWindow(mainWindow);
         if (mainWindow) {
+            browserProcess.setLauncherWindow(mainWindow);
+            QObject::connect(mainWindow, SIGNAL(launcherPreviewRequested()),
+                             &browserProcess, SLOT(beginLauncherPreview()));
+            QObject::connect(mainWindow, SIGNAL(launcherPreviewFinished()),
+                             &browserProcess, SLOT(finishLauncherPreview()));
             QObject::connect(&browserProcess, &BrowserProcessController::stateReceived,
                              mainWindow, [mainWindow](const QJsonObject &state) {
                 // Hide only after the inventory shortcut actually shows/raises
                 // the browser, never on warm-up, failure, or a hide toggle.
-                if (state.value("action").toString() == "toggle" &&
-                    state.value("inventoryVisible").toBool() && mainWindow->isVisible())
+                if (((state.value("action").toString() == "toggle" &&
+                      state.value("inventoryVisible").toBool()) ||
+                     state.value("action").toString() == "weapon-focus") && mainWindow->isVisible())
                     QMetaObject::invokeMethod(mainWindow, "hideWindow", Q_ARG(QVariant, false));
             });
             QObject::connect(mainWindow, &QQuickWindow::closing,

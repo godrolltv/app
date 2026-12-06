@@ -10,6 +10,7 @@
 #include <QUrl>
 
 class QApplication;
+class QWindow;
 
 // The launcher never creates a WebEngine object. All Chromium work, including
 // first initialization, runs in an asynchronously started GUI helper process.
@@ -19,8 +20,16 @@ public:
     explicit BrowserProcessController(QObject *parent = nullptr);
     ~BrowserProcessController() override;
     void warmUp();
+    void setLauncherWindow(QWindow *window);
     bool openWeapon(const QUrl &url);
     void toggleInventory();
+public slots:
+    void beginLauncherPreview();
+    void finishLauncherPreview();
+public:
+    void detachLauncherPreview();
+    void refreshWindowStyle();
+    void refreshWindowAppearance();
     bool isReady() const { return m_ready; }
     bool isPreparingForUser() const { return m_preparingForUser; }
     qint64 processId() const { return m_process.processId(); }
@@ -39,6 +48,10 @@ private:
     void receive();
     void fail(const QString &message);
     void setPreparingForUser(bool preparing);
+    void activateLauncher(quint64 request, int attempt = 0);
+    QPointer<QWindow> m_launcherWindow;
+    quint64 m_focusRequest = 0;
+    quintptr m_initialForeground = 0;
     QProcess m_process;
     QLocalServer m_server;
     QPointer<QLocalSocket> m_socket;

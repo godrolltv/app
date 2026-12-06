@@ -1570,6 +1570,7 @@ void WeaponSearchModel::openWeapon(int index, bool forceBrowser)
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("source"), QStringLiteral("app"));
     weaponUrl.setQuery(query);
+    emit weaponSelected();
     openPage(weaponUrl, forceBrowser);
 }
 
@@ -1647,6 +1648,78 @@ void WeaponSearchModel::setInAppBrowser(bool enabled)
 bool WeaponSearchModel::customWindowAvailable() const
 {
     return customBrowserWindowAvailable();
+}
+
+int WeaponSearchModel::windowMargin() const { return browserWindowMargin(); }
+int WeaponSearchModel::horizontalWindowMargin() const { return browserWindowHorizontalMargin(); }
+int WeaponSearchModel::verticalWindowMargin() const { return browserWindowVerticalMargin(); }
+bool WeaponSearchModel::browserMarginsLocked() const {
+    return LauncherSettings().value("browserMarginsLocked", true).toBool();
+}
+
+void WeaponSearchModel::setBrowserMarginsLocked(bool locked)
+{
+    if (browserMarginsLocked() == locked) return;
+    LauncherSettings settings;
+    settings.setValue("browserMarginsLocked", locked);
+    settings.sync();
+    emit browserMarginsLockedChanged();
+    if (locked) setHorizontalWindowMargin(horizontalWindowMargin());
+}
+
+void WeaponSearchModel::setHorizontalWindowMargin(int value)
+{
+    value = qMax(0, value);
+    const bool linked = browserMarginsLocked();
+    if (horizontalWindowMargin() == value && (!linked || verticalWindowMargin() == value)) return;
+    LauncherSettings settings;
+    settings.setValue("browserWindowHorizontalMargin", value);
+    if (linked) settings.setValue("browserWindowVerticalMargin", value);
+    settings.sync();
+    emit browserAppearanceChanged();
+}
+
+void WeaponSearchModel::setVerticalWindowMargin(int value)
+{
+    value = qMax(0, value);
+    const bool linked = browserMarginsLocked();
+    if (verticalWindowMargin() == value && (!linked || horizontalWindowMargin() == value)) return;
+    LauncherSettings settings;
+    settings.setValue("browserWindowVerticalMargin", value);
+    if (linked) settings.setValue("browserWindowHorizontalMargin", value);
+    settings.sync();
+    emit browserAppearanceChanged();
+}
+bool WeaponSearchModel::hideBrowserHeader() const { return browserHeaderHidden(); }
+
+void WeaponSearchModel::setHideBrowserHeader(bool enabled)
+{
+    if (hideBrowserHeader() == enabled) return;
+    LauncherSettings settings;
+    settings.setValue("hideBrowserHeader", enabled);
+    settings.sync();
+    emit hideBrowserHeaderChanged();
+}
+int WeaponSearchModel::windowOpacity() const { return browserWindowOpacity(); }
+
+void WeaponSearchModel::setWindowMargin(int value)
+{
+    value = qMax(0, value);
+    if (windowMargin() == value) return;
+    LauncherSettings settings;
+    settings.setValue("browserWindowMargin", value);
+    settings.sync();
+    emit browserAppearanceChanged();
+}
+
+void WeaponSearchModel::setWindowOpacity(int value)
+{
+    value = qBound(30, value, 100);
+    if (windowOpacity() == value) return;
+    LauncherSettings settings;
+    settings.setValue("browserWindowOpacity", value);
+    settings.sync();
+    emit browserAppearanceChanged();
 }
 
 void WeaponSearchModel::setCustomBrowserWindow(bool enabled)

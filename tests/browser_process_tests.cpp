@@ -7,6 +7,7 @@
 #include <QFontDatabase>
 #include <QFileInfo>
 #include <QDir>
+#include <QWindow>
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -15,6 +16,23 @@
 class BrowserProcessTests : public QObject {
     Q_OBJECT
 private slots:
+    void launcherFocusRequestsDoNotShowHiddenWindowsOrStartBrowser() {
+        BrowserProcessController browser;
+        QWindow launcher;
+        browser.setLauncherWindow(&launcher);
+        browser.beginLauncherPreview();
+        QTest::qWait(250);
+        QVERIFY(!launcher.isVisible());
+        QCOMPARE(browser.processId(), qint64(0));
+        browser.beginLauncherPreview();
+        browser.finishLauncherPreview();
+        browser.beginLauncherPreview();
+        browser.detachLauncherPreview();
+        QTest::qWait(250);
+        QVERIFY(!launcher.isVisible());
+        QCOMPARE(browser.processId(), qint64(0));
+    }
+
     void cleanup() {
         qunsetenv("GODROLL_TEST_BROWSER_DELAY_MS");
         qunsetenv("GODROLL_TEST_BROWSER_FAIL_PREPARE");

@@ -5,7 +5,9 @@ import QtQuick.Layouts
 Item {
     id: settingsWindow
     objectName: "settingsPage"
-    property bool shortcuts: false
+    property int currentTab: 0
+    readonly property bool shortcuts: currentTab === 2
+    readonly property bool browser: currentTab === 1
     property bool showHeading: true
     signal editShortcut(bool inventory, Item trigger)
 
@@ -18,11 +20,13 @@ Item {
     function focusFirstControl() {
         if (shortcuts)
             globalShortcutButton.forceActiveFocus()
-        else
+        else if (browser)
             inAppSwitch.forceActiveFocus()
+        else
+            startupSwitch.forceActiveFocus()
     }
 
-    onShortcutsChanged: settingsScroll.contentItem.contentY = 0
+    onCurrentTabChanged: settingsScroll.contentItem.contentY = 0
 
     component SectionHeading: Label {
         Layout.fillWidth: true
@@ -90,6 +94,110 @@ Item {
                 x: option.checked ? parent.width - width - 3 : 3
                 color: option.enabled ? "white" : "#aaaaaa"
                 Behavior on x { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+            }
+        }
+    }
+
+
+    component HoverSection: Frame {
+        id: section
+        Layout.fillWidth: true
+        padding: 12
+        hoverEnabled: true
+        background: Rectangle {
+            radius: 8
+            color: section.hovered && section.enabled ? settingsWindow.rowColor : "transparent"
+            Behavior on color { ColorAnimation { duration: 100 } }
+        }
+    }
+
+    component AppearanceSlider: ColumnLayout {
+        id: appearanceOption
+        property string label
+        property string description
+        property string suffix
+        property alias from: control.from
+        property alias to: control.to
+        property alias value: control.value
+        signal edited(int value)
+        Layout.fillWidth: true
+        Layout.leftMargin: 12
+        Layout.rightMargin: 12
+        Layout.topMargin: 12
+        Layout.bottomMargin: 12
+        spacing: 5
+        Label {
+            Layout.fillWidth: true
+            text: appearanceOption.label
+            color: settingsWindow.textColor
+            font.family: settingsWindow.mainFont
+            font.pixelSize: 15
+            font.weight: Font.Medium
+            wrapMode: Text.WordWrap
+        }
+        Label {
+            Layout.fillWidth: true
+            text: appearanceOption.description
+            visible: text.length > 0
+            color: settingsWindow.secondaryColor
+            font.family: settingsWindow.mainFont
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+        }
+        Slider {
+            id: control
+            objectName: "appearanceSliderControl"
+            Layout.fillWidth: true
+            implicitHeight: 48
+            topPadding: 0
+            leftPadding: 0
+            rightPadding: 0
+            bottomPadding: 24
+            stepSize: 1
+            snapMode: Slider.SnapAlways
+            focusPolicy: Qt.StrongFocus
+            hoverEnabled: true
+            Accessible.name: appearanceOption.label
+            Accessible.description: appearanceOption.description
+            onMoved: appearanceOption.edited(Math.round(value))
+            background: Rectangle {
+                x: control.leftPadding
+                y: control.topPadding + (control.availableHeight - height) / 2
+                width: control.availableWidth
+                height: 4
+                radius: 2
+                color: control.hovered ? "#777777" : "#555555"
+                Behavior on color { ColorAnimation { duration: 100 } }
+                Rectangle {
+                    width: control.visualPosition * parent.width
+                    height: parent.height
+                    radius: parent.radius
+                    color: control.hovered ? "#45e5df" : settingsWindow.accentColor
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                }
+            }
+            handle: Rectangle {
+                x: control.leftPadding + control.visualPosition * (control.availableWidth - width)
+                y: control.topPadding + (control.availableHeight - height) / 2
+                width: 20
+                height: 20
+                radius: 10
+                color: control.pressed ? settingsWindow.accentColor : (handleHover.hovered ? "#a6f5f1" : settingsWindow.textColor)
+                HoverHandler { id: handleHover }
+                border.width: control.visualFocus ? 2 : 0
+                border.color: settingsWindow.accentColor
+                Behavior on color { ColorAnimation { duration: 100 } }
+            }
+            Label {
+                objectName: "sliderValueLabel"
+                anchors.horizontalCenter: control.handle.horizontalCenter
+                anchors.top: control.handle.bottom
+                anchors.topMargin: 6
+                text: Math.round(control.value) + appearanceOption.suffix
+                color: settingsWindow.secondaryColor
+                font.family: settingsWindow.mainFont
+                font.pixelSize: 13
+                horizontalAlignment: Text.AlignHCenter
             }
         }
     }
@@ -168,31 +276,133 @@ Item {
             ColumnLayout {
                 width: settingsScroll.availableWidth
                 spacing: 2
-                SectionHeading { text: "Browser"; Layout.topMargin: 4; visible: !settingsWindow.shortcuts }
                 SettingSwitch {
                     id: inAppSwitch
-                    visible: !settingsWindow.shortcuts
+                    visible: settingsWindow.browser
                     objectName: "inAppBrowserSwitch"
-                    text: "In-app browser"
+                    text: "Godroll.tv Browser"
                     description: "Open weapons and My Inventory inside Godroll.tv Launcher."
                     checked: searchModel.inAppBrowser
                     onToggled: searchModel.inAppBrowser = checked
                 }
                 SettingSwitch {
                     objectName: "customWindowSwitch"
-                    visible: !settingsWindow.shortcuts && searchModel.inAppBrowser && searchModel.customBrowserWindowAvailable
+                    visible: settingsWindow.browser && searchModel.inAppBrowser && searchModel.customBrowserWindowAvailable
                     text: "Use Custom Window"
-                    description: "Use Godroll.tv window controls. Restart the launcher to apply changes."
+                    description: "Use Godroll.tv window controls."
                     checked: searchModel.customBrowserWindow
                     enabled: searchModel.inAppBrowser
                     onToggled: searchModel.customBrowserWindow = checked
                 }
                 SettingSwitch {
+                    objectName: "hideBrowserHeaderSwitch"
+                    visible: settingsWindow.browser && searchModel.inAppBrowser
+                    text: "Hide Window Header"
+                    description: "Hide the title bar and window buttons in either window style. Use Alt+F4 to hide the window."
+                    checked: searchModel.hideBrowserHeader
+                    onToggled: searchModel.hideBrowserHeader = checked
+                }
+                ColumnLayout {
+                    visible: settingsWindow.browser && searchModel.inAppBrowser && searchModel.customBrowserWindow
+                    Layout.fillWidth: true
+                    spacing: 8
+                    HoverSection {
+                        objectName: "marginsHoverSection"
+                        contentItem: ColumnLayout {
+                        spacing: 4
+                        RowLayout {
+                            spacing: 6
+                            Label {
+                                text: "Margins"
+                                color: settingsWindow.textColor
+                                font.family: settingsWindow.mainFont
+                                font.pixelSize: 15
+                                font.weight: Font.Medium
+                            }
+                            Button {
+                                id: marginsLock
+                                objectName: "marginsLockButton"
+                                Layout.preferredWidth: 32
+                                Layout.preferredHeight: 32
+                                checkable: true
+                                checked: searchModel.browserMarginsLocked
+                                onToggled: searchModel.browserMarginsLocked = checked
+                                hoverEnabled: true
+                                Accessible.name: "Link horizontal and vertical margins"
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 500
+                                ToolTip.text: checked ? "Unlock margins" : "Lock margins together"
+                                icon.source: checked ? "qrc:/qt/qml/GodrollLauncher/resources/lock-icon.svg" : "qrc:/qt/qml/GodrollLauncher/resources/unlock-icon.svg"
+                                icon.width: 18
+                                icon.height: 18
+                                icon.color: checked ? settingsWindow.accentColor : settingsWindow.secondaryColor
+                                background: Rectangle {
+                                    radius: 6
+                                    color: marginsLock.down ? "#333333" : (marginsLock.hovered ? settingsWindow.rowColor : "transparent")
+                                    border.width: marginsLock.visualFocus ? 1 : 0
+                                    border.color: settingsWindow.accentColor
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "Leave space around the browser window. Lock to adjust both margins together."
+                            color: settingsWindow.secondaryColor
+                            font.family: settingsWindow.mainFont
+                            font.pixelSize: 13
+                            wrapMode: Text.WordWrap
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            spacing: 24
+                            AppearanceSlider {
+                                objectName: "browserMarginSlider"
+                                Layout.preferredWidth: 1
+                                Layout.leftMargin: 0; Layout.rightMargin: 0
+                                Layout.topMargin: 0; Layout.bottomMargin: 0
+                                label: "Horizontal"
+                                suffix: " px"
+                                from: 0
+                                to: 400
+                                value: searchModel.browserWindowHorizontalMargin
+                                onEdited: function(value) { searchModel.browserWindowHorizontalMargin = value }
+                            }
+                            AppearanceSlider {
+                                objectName: "browserVerticalMarginSlider"
+                                Layout.preferredWidth: 1
+                                Layout.leftMargin: 0; Layout.rightMargin: 0
+                                Layout.topMargin: 0; Layout.bottomMargin: 0
+                                label: "Vertical"
+                                suffix: " px"
+                                from: 0
+                                to: 400
+                                value: searchModel.browserWindowVerticalMargin
+                                onEdited: function(value) { searchModel.browserWindowVerticalMargin = value }
+                            }
+                        }
+                        }
+                    }
+                    HoverSection {
+                        objectName: "opacityHoverSection"
+                        contentItem: AppearanceSlider {
+                        objectName: "browserOpacitySlider"
+                        label: "Window opacity"
+                        description: "Adjust how much of the desktop shows through the browser window."
+                        suffix: "%"
+                        from: 30; to: 100
+                        value: searchModel.browserWindowOpacity
+                        onEdited: function(value) { searchModel.browserWindowOpacity = value }
+                        }
+                    }
+                }
+                SettingSwitch {
                     objectName: "preferAppModeSwitch"
-                    visible: !settingsWindow.shortcuts && !searchModel.inAppBrowser
+                    visible: settingsWindow.browser && !searchModel.inAppBrowser
                     text: "Prefer App Mode"
                     description: searchModel.inAppBrowser
-                        ? "Turn off In-app browser to use this preference."
+                        ? "Turn off Godroll.tv Browser to use this preference."
                         : "Use a separate Chrome window when Chrome is your default browser."
                     checked: searchModel.openInPWA
                     enabled: !searchModel.inAppBrowser
@@ -220,10 +430,10 @@ Item {
                     onClicked: settingsWindow.editShortcut(true, inventoryShortcutButton)
                 }
 
-                SectionHeading { text: "General"; visible: !settingsWindow.shortcuts }
                 SettingSwitch {
+                    id: startupSwitch
                     objectName: "startupSwitch"
-                    visible: !settingsWindow.shortcuts
+                    visible: settingsWindow.currentTab === 0
                     text: "Start at Login"
                     description: "Start the launcher in the system tray when you sign in."
                     checked: trayIcon.startupEnabled
@@ -231,7 +441,7 @@ Item {
                 }
                 SettingSwitch {
                     objectName: "autoRefreshSwitch"
-                    visible: !settingsWindow.shortcuts
+                    visible: settingsWindow.currentTab === 0
                     text: "Auto Refresh Weapon List"
                     description: "Keep weapon data up to date in the background."
                     checked: manifestChecker.autoRefresh

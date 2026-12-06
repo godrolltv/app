@@ -11,6 +11,8 @@ bool isInternalBrowserUrl(const QUrl &url);
 struct BrowserNavigationPolicy {
     std::function<bool(const QUrl &)> isInternal;
     std::function<bool(const QUrl &)> openExternal;
+    // Temporarily keep HTTP(S) navigation in-app, including OAuth redirects.
+    bool routeExternalLinks = false;
 };
 
 std::unique_ptr<AppWindowBackend> createEmbeddedBrowserBackend(BrowserNavigationPolicy policy = {});

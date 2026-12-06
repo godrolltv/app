@@ -140,6 +140,7 @@ jobs:
         Copy-Item "Release/GodrollLauncher.exe" -Destination "deploy/"
         cd deploy
         windeployqt --release --compiler-runtime --qmldir ../../qml GodrollLauncher.exe
+        Copy-Item "../../resources/lucide/LICENSE" -Destination "LICENSE-LUCIDE.txt"
 
     - name: Test
       shell: pwsh
@@ -177,9 +178,9 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Added My Inventory access with an optional global shortcut
-          - Added an in-app browser for weapons and My Inventory, enabled by default
-          - Added Settings for preferences and keyboard shortcuts
+          - Added Custom Window mode for Godroll.tv Browser
+          - Added adjustable browser margins, opacity, and an option to hide the title bar
+          - Updated Settings with a dedicated Browser tab
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -203,9 +204,12 @@ jobs:
           - `-s nightfall` → Nightfall
 
           ### Launcher & Window
+          - My Inventory is available from the tray menu and an optional global shortcut
+          - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
+          - Settings includes preferences and configurable keyboard shortcuts
           - Anti-Champion icons show whether a weapon counters Barrier, Overload, or Unstoppable Champions
           - Accelerated Assault icons appear in weapon results
-          - Turn off In-app browser to use your default browser or the optional `Prefer App Mode` setting; hold Ctrl when opening a weapon to use your browser once
+          - Turn off Godroll.tv Browser to use your default browser or the optional `Prefer App Mode` setting; hold Ctrl when opening a weapon to use your browser once
           - A startup screen shows boot progress and automatically retries if the launcher cannot start
           - The system tray menu includes a dedicated `Show` action to bring the launcher into view
           - Weapon links open reliably in the user's preferred browser

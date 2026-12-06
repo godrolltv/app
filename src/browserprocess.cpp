@@ -1,5 +1,7 @@
 #include "browserprocess.h"
 #include "embeddedbrowserwindow.h"
+#include "browserwindowpreferences.h"
+#include "focustrace.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -7,6 +9,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QUuid>
+#include <QWindow>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -125,6 +128,99 @@ bool BrowserProcessController::openWeapon(const QUrl &url) {
 
 void BrowserProcessController::toggleInventory() { request({{"action", "toggle"}}); }
 
+void BrowserProcessController::beginLauncherPreview() {
+    const auto request = ++m_focusRequest;
+#ifdef Q_OS_WIN
+    m_initialForeground = quintptr(GetForegroundWindow());
+#endif
+    if (m_ready && LauncherSettings().value("inAppBrowser", true).toBool() &&
+        (customBrowserWindowEnabled() || browserHeaderHidden())) {
+        send({{"action", "launcher-preview"}, {"focusRequest", QString::number(request)},
+              {"launcherPid", QCoreApplication::applicationPid()}});
+        // A stalled helper must not prevent the launcher from receiving input.
+        QTimer::singleShot(200, this, [this, request]() { activateLauncher(request); });
+    } else {
+        QTimer::singleShot(0, this, [this, request]() { activateLauncher(request); });
+    }
+}
+
+void BrowserProcessController::setLauncherWindow(QWindow *window) {
+    m_launcherWindow = window;
+    connect(window, &QWindow::visibleChanged, this, [this](bool visible) {
+        if (!visible) ++m_focusRequest;
+    });
+}
+
+void BrowserProcessController::activateLauncher(quint64 request, int attempt) {
+    if (request != m_focusRequest || !m_launcherWindow || !m_launcherWindow->isVisible() ||
+        m_launcherWindow->property("isHiding").toBool()) return;
+    bool confirmed = false;
+#ifdef Q_OS_WIN
+    const auto hwnd = reinterpret_cast<HWND>(m_launcherWindow->winId());
+    const auto foreground = GetForegroundWindow();
+    DWORD foregroundPid = 0;
+    GetWindowThreadProcessId(foreground, &foregroundPid);
+    // Cancel delayed activation if the user has moved to an unrelated window.
+    if (foreground && foreground != hwnd && quintptr(foreground) != m_initialForeground &&
+        foregroundPid != DWORD(m_process.processId())) {
+        writeFocusTrace("launcher.foreground-cancelled", {{"request", qint64(request)}});
+        ++m_focusRequest;
+        return;
+    }
+    if (foreground != hwnd) {
+        m_launcherWindow->raise();
+        SetForegroundWindow(hwnd);
+        m_launcherWindow->requestActivate();
+    }
+    confirmed = GetForegroundWindow() == hwnd;
+#else
+    m_launcherWindow->raise();
+    m_launcherWindow->requestActivate();
+    confirmed = m_launcherWindow->isActive();
+#endif
+    writeFocusTrace("launcher.foreground-result", {{"request", qint64(request)},
+                    {"attempt", attempt}, {"confirmed", confirmed}});
+    if (confirmed) {
+        ++m_focusRequest; // Invalidate fallback timers and late acknowledgements.
+    } else if (attempt < 3) {
+        QTimer::singleShot(50, this, [this, request, attempt]() { activateLauncher(request, attempt + 1); });
+    }
+}
+
+void BrowserProcessController::finishLauncherPreview() {
+    ++m_focusRequest;
+    if (m_ready) send({{"action", "launcher-preview-end"}});
+}
+
+void BrowserProcessController::detachLauncherPreview() {
+    ++m_focusRequest;
+    if (m_ready) send({{"action", "launcher-preview-detach"}});
+}
+
+void BrowserProcessController::refreshWindowStyle() {
+    // Do not start a disabled/unused browser just to apply a preference.
+    // A cold host reads the saved preference when its windows are created.
+    if (m_process.state() == QProcess::NotRunning || m_stopping || m_failed) return;
+    const QJsonObject command{{"action", "reconfigure"}};
+    if (m_ready) send(command);
+    else {
+        for (int i = m_pending.size() - 1; i >= 0; --i)
+            if (m_pending[i]["action"] == "reconfigure") m_pending.removeAt(i);
+        m_pending.prepend(command);
+    }
+}
+
+void BrowserProcessController::refreshWindowAppearance() {
+    if (m_process.state() == QProcess::NotRunning || m_stopping || m_failed) return;
+    const QJsonObject command{{"action", "appearance"}};
+    if (m_ready) send(command);
+    else {
+        for (int i = m_pending.size() - 1; i >= 0; --i)
+            if (m_pending[i]["action"] == "appearance") m_pending.removeAt(i);
+        m_pending.append(command);
+    }
+}
+
 bool BrowserProcessController::request(const QJsonObject &command) {
     m_userRequested = true;
     if (!start() || m_failed || m_stopping) return false;
@@ -141,10 +237,12 @@ bool BrowserProcessController::request(const QJsonObject &command) {
 }
 
 void BrowserProcessController::send(const QJsonObject &command) {
+    writeFocusTrace("ipc.send", {{"action", command.value("action")}, {"ready", m_ready}, {"authenticated", m_authenticated}});
     if (!m_socket || !m_authenticated) return;
 #ifdef Q_OS_WIN
     // Transfer the foreground permission granted by the user's shortcut/click.
-    AllowSetForegroundWindow(DWORD(m_process.processId()));
+    if (command.value("action") == "open" || command.value("action") == "toggle")
+        AllowSetForegroundWindow(DWORD(m_process.processId()));
 #endif
     m_socket->write(packet(command));
 }
@@ -177,6 +275,8 @@ void BrowserProcessController::receive() {
             if (!m_ready) fail(message["message"].toString());
             else emit errorOccurred(message["message"].toString());
         } else if (message["event"] == "state") {
+            if (message.value("action") == "launcher-preview")
+                activateLauncher(message.value("focusRequest").toString().toULongLong());
             emit stateReceived(message);
         }
     }
@@ -227,6 +327,13 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
     AppWindowController weaponController(std::move(backends.weapons));
     AppWindowController inventoryController(std::move(backends.inventory));
     auto reply = [&](const QJsonObject &message) { socket.write(packet(message)); };
+    bool launcherPreview = false;
+    QObject::connect(&app, &QGuiApplication::focusWindowChanged, &socket, [&](QWindow *) {
+        if (launcherPreview && weapons->isForeground()) {
+            launcherPreview = false;
+            reply({{"event", "state"}, {"action", "weapon-focus"}});
+        }
+    });
     auto reportError = [&](const QString &message) { reply({{"event", "error"}, {"message", message}}); };
     QObject::connect(&weaponController, &AppWindowController::errorOccurred, &socket, reportError);
     QObject::connect(&inventoryController, &AppWindowController::errorOccurred, &socket, reportError);
@@ -256,6 +363,8 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
             const auto command = QJsonDocument::fromJson(input.left(end)).object();
             input.remove(0, end + 1);
             const auto action = command["action"].toString();
+            writeFocusTrace("ipc.receive", {{"action", action}, {"preview", launcherPreview},
+                            {"weaponsVisible", weapons->isVisible()}, {"weaponsForeground", weapons->isForeground()}});
             if (action == "shutdown") { app.quit(); return; }
             if (action == "prepare" && !preparing) {
                 preparing = true;
@@ -283,13 +392,40 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
 #else
                 QTimer::singleShot(0, &socket, initialize);
 #endif
+            } else if (action == "launcher-preview") {
+                launcherPreview = weapons->showExistingToolWindowWithoutActivation();
+#ifdef Q_OS_WIN
+                const auto launcherPid = DWORD(command.value("launcherPid").toInteger());
+                const bool granted = launcherPid && AllowSetForegroundWindow(launcherPid);
+                writeFocusTrace("preview.grant-launcher-foreground", {{"granted", granted},
+                                {"launcherPid", qint64(launcherPid)}});
+#endif
+            } else if (action == "launcher-preview-end") {
+                writeFocusTrace("preview.end", {{"preview", launcherPreview}, {"weaponsForeground", weapons->isForeground()}});
+                if (launcherPreview && !weapons->isForeground()) weapons->closeWindow();
+                launcherPreview = false;
+            } else if (action == "launcher-preview-detach") {
+                launcherPreview = false;
+            } else if (action == "appearance") {
+                weapons->refreshAppearance();
+                inventory->refreshAppearance();
+            } else if (action == "reconfigure") {
+                // Keep the shared profile alive while replacing its pages and
+                // native windows, so session cookies survive the style change.
+                const bool weaponsReady = weapons->recreateWindow();
+                const bool inventoryReady = inventory->recreateWindow();
+                if (!weaponsReady || !inventoryReady)
+                    reportError("The browser window couldn't be updated. Please open it again.");
             } else if (action == "open") {
+                launcherPreview = false;
                 weaponController.openAppWindow(QUrl(command["url"].toString()));
             } else if (action == "toggle") {
                 inventoryController.toggle();
             }
-            QTimer::singleShot(0, &socket, [&, action]() {
+            const auto focusRequest = command.value("focusRequest");
+            QTimer::singleShot(0, &socket, [&, action, focusRequest]() {
                 reply({{"event", "state"}, {"action", action}, {"weaponsVisible", weapons->isVisible()},
+                       {"focusRequest", focusRequest},
                        {"inventoryVisible", inventory->isVisible()},
                        {"weaponsUrl", weapons->requestedUrl().toString()},
                        {"inventoryUrl", inventory->requestedUrl().toString()}});

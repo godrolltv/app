@@ -3,6 +3,8 @@
 #include <QWidget>
 #include <functional>
 
+QWidget *createBrowserCloseButton(QWidget *owner);
+
 class BrowserTitleBar : public QWidget {
 public:
     enum class ControlPlacement { WindowsRight, MacLeft };

@@ -46,6 +46,11 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF box = QRectF(rect()).adjusted(2, 2, -2, -2);
+        if (property("floatingClose").toBool()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Surface);
+            painter.drawRoundedRect(box, 6, 6);
+        }
         QColor fill = m_action == Close && !m_mac ? QColor("#b83542") : Hover;
         fill.setAlphaF(isDown() ? 1 : m_amount);
         painter.setPen(Qt::NoPen);
@@ -116,6 +121,15 @@ private:
     qreal m_amount = 0;
     QVariantAnimation m_hover;
 };
+}
+
+QWidget *createBrowserCloseButton(QWidget *owner) {
+    auto *button = new WindowButton(WindowButton::Close, false, owner);
+    button->setObjectName("browserHeaderlessClose");
+    button->setProperty("floatingClose", true);
+    button->setFixedSize(36, 32);
+    QObject::connect(button, &QAbstractButton::clicked, owner, [owner]() { owner->close(); });
+    return button;
 }
 
 BrowserTitleBar::ControlPlacement BrowserTitleBar::platformPlacement() {
@@ -250,7 +264,8 @@ bool BrowserTitleBar::eventFilter(QObject *watched, QEvent *event) {
     if (watched == m_owner && (event->type() == QEvent::WindowStateChange ||
                               event->type() == QEvent::DynamicPropertyChange)) {
         const auto target = m_owner->property("browserMaximizeTarget");
-        static_cast<WindowButton *>(m_maximize)->setRestored(target.isValid() ? target.toBool() : m_owner->isMaximized());
+        static_cast<WindowButton *>(m_maximize)->setRestored(target.isValid() ? target.toBool() :
+            (m_owner->isMaximized() || m_owner->property("browserMarginMaximized").toBool()));
     }
     return QWidget::eventFilter(watched, event);
 }
