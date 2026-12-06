@@ -317,7 +317,7 @@ public:
                 guard->setProperty("browserInputFocused", known && state.value("inputFocused").toBool());
                 guard->setProperty("browserEscapeSafe", known && state.value("safeToClose").toBool());
                 if (known && state.value("close").toBool() && !guard->m_loading && guard->hasNativeFocus())
-                    guard->close();
+                    guard->hideFromController();
             });
         });
         escapePoll->start();
@@ -543,6 +543,10 @@ public:
     bool isLoading() const { return m_loading || m_routerPending; }
     void focusPage() { m_view->setFocus(Qt::OtherFocusReason); }
     bool wantsVisible() const { return m_targetVisible && isVisible() && !isMinimized(); }
+    void hideFromController() {
+        QScopedValueRollback<bool> guard(m_controllerClosing, true);
+        close();
+    }
     bool headerHidden() const { return m_headerHidden; }
     bool hasNativeFocus() const {
         if (!isVisible()) return false;
@@ -801,6 +805,7 @@ protected:
 
     void closeEvent(QCloseEvent *event) override
     {
+        if (!m_controllerClosing) setProperty("launcherPreviewDismissed", true);
         writeFocusTrace("browser.close", {{"window", objectName()}, {"visible", isVisible()},
                          {"targetVisible", m_targetVisible}, {"nativeFocus", hasNativeFocus()}});
         // A visibility toggle completes an explicitly requested maximize, but
@@ -1137,6 +1142,7 @@ private:
     bool m_maximizeTarget = false;
     qreal m_progress = 0;
     bool m_targetVisible = false;
+    bool m_controllerClosing = false;
     Qt::WindowStates m_restoreState = Qt::WindowMaximized;
     bool m_everShown = false;
     bool m_marginMaximized = false;
@@ -1206,7 +1212,7 @@ public:
     }
     void closeWindow() override {
         if (m_window)
-            m_window->close();
+            m_window->hideFromController();
     }
     void refreshAppearance() override {
         if (m_window) m_window->refreshAppearance();
@@ -1215,6 +1221,7 @@ public:
         if (!m_window) return true;
         m_window->settleForRecreation();
         const bool visible = m_window->wantsVisible();
+        const bool previewDismissed = m_window->property("launcherPreviewDismissed").toBool();
         const QRect bounds = m_window->geometry();
         auto state = m_window->browserWindowState();
         const QPointer<QScreen> targetScreen = m_window->screen();
@@ -1228,6 +1235,7 @@ public:
             ? m_window->requestedUrl() : m_window->currentUrl();
         m_window.reset();
         if (!ensureWindow()) return false;
+        m_window->setProperty("launcherPreviewDismissed", previewDismissed);
         if (destination.isValid() && !destination.isEmpty())
             m_window->navigate(destination);
         m_window->restoreRecreatedWindow(bounds, state, visible, targetScreen.data());
@@ -1236,6 +1244,7 @@ public:
     void navigate(const QUrl &url) override { m_window->navigate(url); }
     bool showExistingToolWindowWithoutActivation() override {
         if (!m_window || m_window->windowType() != Qt::Tool ||
+            m_window->property("launcherPreviewDismissed").toBool() ||
             m_window->requestedUrl().isEmpty() || m_window->requestedUrl() == QUrl("about:blank"))
             return false;
         const bool previous = m_window->testAttribute(Qt::WA_ShowWithoutActivating);
@@ -1253,6 +1262,7 @@ public:
     }
     void showMaximizedAndActivate() override
     {
+        m_window->setProperty("launcherPreviewDismissed", false);
         m_window->reveal();
         m_window->raise();
         m_window->activateWindow();

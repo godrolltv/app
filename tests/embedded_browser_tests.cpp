@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QCloseEvent>
 #include <QApplication>
 #include <QStandardPaths>
 #include <QLabel>
@@ -363,6 +364,29 @@ private slots:
         LauncherSettings().setValue("customBrowserWindow", false);
         LauncherSettings().setValue("hideBrowserHeader", false);
         QVERIFY(backend->recreateWindow());
+        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
+        QVERIFY(!backend->isVisible());
+    }
+
+    void explicitCloseDismissesLauncherPreviewAcrossRecreation() {
+        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
+        QVERIFY(backend->ensureWindow());
+        auto findWindow = []() -> QWidget * {
+            for (auto *window : QApplication::topLevelWidgets())
+                if (window->objectName() == "godrollEmbeddedBrowser") return window;
+            return nullptr;
+        };
+        auto *window = findWindow();
+        QVERIFY(window);
+        QVERIFY(!window->property("launcherPreviewDismissed").toBool());
+        backend->closeWindow();
+        QVERIFY(!window->property("launcherPreviewDismissed").toBool());
+        QCloseEvent close;
+        QApplication::sendEvent(window, &close);
+        QVERIFY(window->property("launcherPreviewDismissed").toBool());
+        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
+        QVERIFY(backend->recreateWindow());
+        QVERIFY(findWindow()->property("launcherPreviewDismissed").toBool());
         QVERIFY(!backend->showExistingToolWindowWithoutActivation());
         QVERIFY(!backend->isVisible());
     }
