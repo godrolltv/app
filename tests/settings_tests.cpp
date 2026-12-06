@@ -399,6 +399,9 @@ private slots:
         QVERIFY(!launcher.suspended);
         auto item = [&](const char *name) { return root->findChild<QQuickItem *>(name); };
         auto click = [&](QQuickItem *control) {
+            // Tab/visibility changes schedule a layout polish. Use the settled
+            // coordinates rather than those from the previously visible page.
+            QTest::qWait(50);
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                 control->mapToScene(QPointF(control->width() / 2, control->height() / 2)).toPoint());
         };

@@ -144,7 +144,13 @@ jobs:
 
     - name: Test
       shell: pwsh
-      run: ctest --test-dir build -C Release --output-on-failure
+      run: |
+        ctest --test-dir build -C Release --output-on-failure
+        $testExitCode = $LASTEXITCODE
+        if ($testExitCode -ne 0 -and (Test-Path "build/settings-test-results.txt")) {
+          Get-Content "build/settings-test-results.txt"
+        }
+        exit $testExitCode
         
     - name: Create ZIP archive
       shell: pwsh
