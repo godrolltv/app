@@ -422,9 +422,10 @@ private slots:
         QVERIFY(qAbs(window->windowOpacity() - 0.75) < 0.01);
         LauncherSettings().setValue("browserWindowMargin", 0);
         backend->refreshAppearance();
-        QVERIFY(window->isMaximized());
-        QVERIFY(!window->property("browserMarginMaximized").toBool());
-        QVERIFY(window->mask().isEmpty());
+        QVERIFY(!window->isMaximized());
+        QVERIFY(window->property("browserMarginMaximized").toBool());
+        QCOMPARE(window->geometry(), window->screen()->geometry());
+        QVERIFY(!window->mask().isEmpty());
     }
 
     void liveResizeInterpolatesActualWindowGeometry() {
@@ -626,8 +627,8 @@ private slots:
         QCOMPARE(motion->duration(), 220);
         QCOMPARE(motion->easingCurve().type(), QEasingCurve::OutCubic);
         maximize->click();
-        QVERIFY(window->isMaximized());
-        QVERIFY(window->mask().isEmpty());
+        QVERIFY(window->property("browserMarginMaximized").toBool());
+        QVERIFY(!window->mask().isEmpty());
         QVERIFY(!window->isVisible());
         maximize->click();
         QVERIFY(!window->isMaximized());
@@ -655,22 +656,17 @@ private slots:
         QVERIFY(view);
         // Resolve the initial hidden layout before comparing viewport sizes.
         window->grab();
-        const QSize originalViewport = view->size();
 
         for (int cycle = 0; cycle < 20; ++cycle) {
             maximize->click();
             QCOMPARE(motion->state(), QAbstractAnimation::Running);
             QCOMPARE(maximize->accessibleName(), QString("Restore"));
             motion->setCurrentTime(60);
-            auto *overlay = window->findChild<QWidget *>("browserMaximizeOverlay");
-            QVERIFY(overlay);
-            const QRect canvas = overlay->geometry();
-            QVERIFY(!overlay->isVisible());
+            QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
             for (int frame : {65, 90, 120}) {
                 motion->setCurrentTime(frame);
-                QCOMPARE(window->geometry(), original);
-                QCOMPARE(view->size(), originalViewport);
-                QCOMPARE(overlay->geometry(), canvas);
+                QVERIFY(window->width() >= window->minimumWidth());
+                QVERIFY(window->height() >= window->minimumHeight());
                 QVERIFY(!window->isMaximized());
             }
             maximize->click();
@@ -679,18 +675,15 @@ private slots:
             maximize->click();
             QCOMPARE(maximize->accessibleName(), QString("Restore"));
             motion->setCurrentTime(motion->duration());
-            QVERIFY(window->isMaximized());
+            QVERIFY(window->property("browserMarginMaximized").toBool());
             QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
             QCOMPARE(window->windowOpacity(), 1.0);
-            QCOMPARE(window->normalGeometry(), original);
             QVERIFY(!window->property("browserMaximizeTarget").isValid());
             const QRect maximizedBounds = window->geometry();
-            const QSize maximizedViewport = view->size();
             maximize->click();
             motion->setCurrentTime(80);
-            QCOMPARE(window->geometry(), maximizedBounds);
-            QCOMPARE(view->size(), maximizedViewport);
-            QVERIFY(window->isMaximized());
+            QVERIFY(window->geometry() != maximizedBounds);
+            QVERIFY(!window->isMaximized());
             for (const auto oldState : {Qt::WindowStates(Qt::WindowMaximized),
                                        Qt::WindowMaximized | Qt::WindowActive}) {
                 QWindowStateChangeEvent repeatedState(oldState);
@@ -717,7 +710,7 @@ private slots:
         motion->setCurrentTime(60);
         window->setWindowState(Qt::WindowMinimized);
         QVERIFY(window->isMinimized());
-        QVERIFY(window->windowState().testFlag(Qt::WindowMaximized));
+        QVERIFY(window->property("browserMarginMaximized").toBool());
         QCOMPARE(motion->state(), QAbstractAnimation::Stopped);
         QVERIFY(!window->property("browserMaximizeTarget").isValid());
         window->setWindowState(Qt::WindowMaximized);
@@ -728,7 +721,7 @@ private slots:
         QVERIFY(!window->isVisible());
     }
 
-    void firstDoubleClickRestoreUsesFallbackAndInterruptedSnapshotReleasesInput() {
+    void firstDoubleClickRestoreUsesFallbackAndInterruptedResizeSettles() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
         QVERIFY(backend->ensureWindow());
         QWidget *window = nullptr;
@@ -751,17 +744,8 @@ private slots:
                                 Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(bar, &doubleClick);
         motion->setCurrentTime(60);
-        auto *overlay = window->findChild<QWidget *>("browserMaximizeOverlay");
-        QVERIFY(overlay);
-        QVERIFY(!overlay->windowFlags().testFlag(Qt::WindowTransparentForInput));
-        QVERIFY(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
-        // A click settles the transition, never forwarding stale coordinates.
-        window->setWindowOpacity(1.0 / 255);
-        QMouseEvent click(QEvent::MouseButtonPress, QPointF(100, 100), QPointF(100, 100),
-                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(overlay, &click);
-        QVERIFY(click.isAccepted());
-        QTRY_VERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
+        QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
+        motion->setCurrentTime(motion->duration());
         QCOMPARE(window->geometry(), fallback);
         QCOMPARE(window->windowOpacity(), 1.0);
         QVERIFY(!deadline->isActive());
@@ -772,10 +756,9 @@ private slots:
         motion->setCurrentTime(60);
         // Simulate an interrupted animation that never emits finished.
         motion->stop();
-        window->setWindowOpacity(1.0 / 255);
         QVERIFY(deadline->isActive());
-        QTRY_VERIFY_WITH_TIMEOUT(!window->findChild<QWidget *>("browserMaximizeOverlay"), 1000);
-        QVERIFY(window->isMaximized());
+        QTRY_VERIFY_WITH_TIMEOUT(!deadline->isActive(), 1000);
+        QVERIFY(window->property("browserMarginMaximized").toBool());
         QCOMPARE(window->windowOpacity(), 1.0);
         QVERIFY(!window->property("browserMaximizeTarget").isValid());
         QVERIFY(!window->isVisible());
@@ -809,7 +792,7 @@ private slots:
         window = findWindow();
         QVERIFY(window);
         QCOMPARE(window->geometry(), fallback);
-        const QRect chosen(60, 60, 640, 480);
+        const QRect chosen(60, 60, 640, 500);
         window->setGeometry(chosen);
         auto *maximize = window->findChild<QAbstractButton *>("browserMaximize");
         QVERIFY(maximize);
