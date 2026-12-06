@@ -37,6 +37,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QUuid>
 #include <QElapsedTimer>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -140,12 +141,53 @@ public:
         : QWebEnginePage(profile, parent), m_policy(std::move(policy)) {}
     bool rejectedNavigation() const { return m_rejectedNavigation; }
     std::function<void()> onExternalNavigation;
+    std::function<void(const QUrl &)> onInventoryDeparture;
+    void pinInventory(const QUrl &home) {
+        m_inventoryHome = home;
+        m_inventoryToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QWebEngineScript guard;
+        guard.setName("Godroll.tv pinned inventory navigation");
+        guard.setInjectionPoint(QWebEngineScript::DocumentCreation);
+        guard.setWorldId(QWebEngineScript::MainWorld);
+        guard.setRunsOnSubFrames(false);
+        const QString args = QString::fromUtf8(QJsonDocument(QJsonArray{home.toString(), m_inventoryToken}).toJson(QJsonDocument::Compact));
+        guard.setSourceCode(QStringLiteral(R"JS((() => {
+            const [homeValue, token] = %1;
+            const home = new URL(homeValue);
+            const allowed = url => url.origin === home.origin &&
+                (url.pathname === '/my-inventory' || url.pathname.startsWith('/my-inventory/'));
+            const report = console.info.bind(console);
+            const depart = url => report(token + ':' + url.href);
+            document.addEventListener('click', event => {
+                if (event.defaultPrevented || event.button !== 0) return;
+                const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+                if (!link || link.hasAttribute('download')) return;
+                const url = new URL(link.href, location.href);
+                if (!/^https?:$/.test(url.protocol) || allowed(url)) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                depart(url);
+            }, true);
+            if (window.navigation) navigation.addEventListener('navigate', event => {
+                const url = new URL(event.destination.url);
+                if (!event.cancelable || allowed(url) || !/^https?:$/.test(url.protocol)) return;
+                event.preventDefault();
+                depart(url);
+            });
+        })();)JS").arg(args));
+        scripts().insert(guard);
+    }
 
 protected:
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override
     {
         // Subframes and network resources are not user page navigation.
         if (!isMainFrame) return true;
+        if (onInventoryDeparture && isExternalWebUrl(url) && !isInventoryUrl(url)) {
+            m_rejectedNavigation = true;
+            onInventoryDeparture(url);
+            return false;
+        }
         if (type == NavigationTypeBackForward && url == QUrl("about:blank") && m_hasWebNavigation) {
             m_rejectedNavigation = true;
             return false;
@@ -162,6 +204,23 @@ protected:
         return false;
     }
 private:
+    bool isInventoryUrl(const QUrl &url) const {
+        return url.scheme() == m_inventoryHome.scheme() && url.host() == m_inventoryHome.host() &&
+            url.port() == m_inventoryHome.port() &&
+            (url.path() == "/my-inventory" || url.path().startsWith("/my-inventory/"));
+    }
+    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString &message,
+                                 int line, const QString &source) override {
+        const QString prefix = m_inventoryToken + ':';
+        if (onInventoryDeparture && !m_inventoryToken.isEmpty() && message.startsWith(prefix)) {
+            const QUrl destination(message.mid(prefix.size()));
+            if (isExternalWebUrl(destination) && !isInventoryUrl(destination)) onInventoryDeparture(destination);
+            return;
+        }
+        QWebEnginePage::javaScriptConsoleMessage(level, message, line, source);
+    }
+    QUrl m_inventoryHome;
+    QString m_inventoryToken;
     BrowserNavigationPolicy m_policy;
     bool m_rejectedNavigation = false;
     bool m_hasWebNavigation = false;
@@ -198,6 +257,7 @@ public:
         });
     }
     std::function<void()> onCloseRequested;
+    std::function<void(const QUrl &)> onNewTabRequested;
 
 protected:
     void contextMenuEvent(QContextMenuEvent *event) override {
@@ -213,6 +273,16 @@ protected:
 
     QWebEngineView *createWindow(QWebEnginePage::WebWindowType) override
     {
+        if (onNewTabRequested) {
+            auto *receiver = new BrowserView(page()->profile(), m_policy, this);
+            const auto openTab = onNewTabRequested;
+            static_cast<BrowserPage *>(receiver->page())->onInventoryDeparture =
+                [receiver, openTab](const QUrl &url) {
+                    openTab(url);
+                    receiver->deleteLater();
+                };
+            return receiver;
+        }
         // Popups use the same resolved policy as redirects and normal links.
         auto *popup = new BrowserView(page()->profile(), m_policy, window());
         popup->setWindowFlags(Qt::Dialog);
@@ -584,6 +654,17 @@ public:
         BrowserView *view = m_tabs.isEmpty() ? m_view : new BrowserView(m_profile, m_navigationPolicy, this);
         if (!m_tabs.isEmpty()) { m_stack->addWidget(view); wireTabView(view); }
         view->setProperty("inventoryTab", inventory);
+        if (inventory) {
+            auto *page = static_cast<BrowserPage *>(view->page());
+            page->pinInventory(url);
+            const QPointer<BrowserView> inventoryView(view);
+            page->onInventoryDeparture = [this, inventoryView](const QUrl &destination) {
+                QTimer::singleShot(0, this, [this, inventoryView, destination]() {
+                    if (inventoryView && m_tabs.contains(inventoryView)) openTab(destination, false);
+                });
+            };
+            view->onNewTabRequested = page->onInventoryDeparture;
+        }
         view->setProperty("weaponIdentity", weaponIdentity);
         view->setProperty("tabRequestedUrl", url);
         view->setProperty("tabLoading", true);

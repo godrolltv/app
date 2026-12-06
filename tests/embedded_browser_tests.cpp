@@ -122,6 +122,46 @@ private slots:
         QVERIFY(!browserPageColorResult(evaluate(browserPageColorScript())).isValid());
     }
 
+    void inventoryNavigationStaysPinned() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (server.hasPendingConnections()) {
+                auto *socket = server.nextPendingConnection();
+                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                    socket->readAll();
+                    const QByteArray body("<title>Inventory</title><a id='leave' href='/weapon'>Weapon</a>");
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        const QUrl home(QString("http://127.0.0.1:%1/my-inventory").arg(server.serverPort()));
+        backends.tabs->openTab(home, true);
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        auto *inventory = window->findChild<QWebEngineView *>();
+        QVERIFY(tabs && inventory);
+        QTRY_COMPARE(inventory->title(), QString("Inventory"));
+        inventory->page()->runJavaScript("document.getElementById('leave').click()");
+        QTRY_COMPARE(tabs->count(), 2);
+        QCOMPARE(inventory->url(), home);
+        inventory->page()->runJavaScript("history.pushState({}, '', '/router-destination')");
+        QTRY_COMPARE(tabs->count(), 3);
+        QCOMPARE(inventory->url(), home);
+        inventory->setUrl(home.resolved(QUrl("/full-navigation")));
+        QTRY_COMPARE(tabs->count(), 4);
+        QCOMPARE(inventory->url(), home);
+        inventory->page()->runJavaScript("history.replaceState({}, '', '/my-inventory?filter=solar')");
+        QTRY_COMPARE(inventory->url().query(), QString("filter=solar"));
+        QCOMPARE(tabs->count(), 4);
+    }
+
     void browserTabsKeepInventoryFirstAndCloseIndependently() {
         LauncherSettings().setValue("customBrowserWindow", true);
         LauncherSettings().setValue("hideBrowserHeader", true);
