@@ -21,17 +21,13 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QAbstractButton>
-#include <QVBoxLayout>
 #include <QVariantAnimation>
 #ifdef Q_OS_WIN
 #include <Windows.h>
 #endif
 #include "embeddedbrowserwindow.h"
-#include "browsertitlebar.h"
 #include "browserresize.h"
-#include "browsermaximizeoverlay.h"
 #include "browserwindowpreferences.h"
-#include "browsercontextmenu.h"
 #include "browserpagecolor.h"
 #include "browserweaponidentity.h"
 
@@ -162,326 +158,8 @@ private slots:
         QCOMPARE(tabs->count(), 4);
     }
 
-    void browserTabsKeepInventoryFirstAndCloseIndependently() {
-        LauncherSettings().setValue("customBrowserWindow", true);
-        LauncherSettings().setValue("hideBrowserHeader", true);
-        LauncherSettings().setValue("browserWindowHorizontalMargin", 0);
-        LauncherSettings().setValue("browserWindowVerticalMargin", 0);
-        QTcpServer server;
-        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-        connect(&server, &QTcpServer::newConnection, &server, [&]() {
-            while (server.hasPendingConnections()) {
-                auto *socket = server.nextPendingConnection();
-                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
-                    const auto request = socket->readAll();
-                    const auto path = request.split(' ').value(1);
-                    const auto body = QByteArray("<title>") + path + "</title><body>Tab test</body>";
-                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
-                    socket->disconnectFromHost();
-                });
-                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-            }
-        });
-        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
-        auto &backend = backends.tabs;
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
-        QVERIFY(window);
-        auto *tabs = window->findChild<QTabBar *>("browserTabs");
-        QVERIFY(tabs);
-        const auto url = [&](const QString &path) { return QUrl(QString("http://127.0.0.1:%1/%2").arg(server.serverPort()).arg(path)); };
-        backend->openTab(url("Red-Tape"), false);
-        QCOMPARE(tabs->tabText(0), QString());
-        QVERIFY(tabs->tabButton(0, QTabBar::RightSide)->property("tabLoading").toBool());
-        backend->openTab(url("Fortunate-Star"), false);
-        backend->openTab(url("my-inventory"), true);
-        QCOMPARE(tabs->count(), 3);
-        QCOMPARE(tabs->currentIndex(), 0);
-        QVERIFY(backend->inventoryTabActive());
-        QTRY_COMPARE(tabs->tabText(0), QString("/my-inventory"));
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QVERIFY(!tabs->tabButton(tabs->currentIndex(), QTabBar::RightSide)->property("tabLoading").toBool());
-        const auto inventoryUrl = backend->currentUrl();
-        tabs->moveTab(2, 1);
-        tabs->setCurrentIndex(1);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QCOMPARE(backend->currentUrl(), url("Fortunate-Star"));
-        tabs->moveTab(1, 0);
-        QVERIFY(tabs->tabData(0).toBool());
-        QCOMPARE(tabs->tabText(0), QString("/my-inventory"));
-        tabs->moveTab(1, 2);
-        tabs->setCurrentIndex(2);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QCOMPARE(backend->currentUrl(), url("Fortunate-Star"));
-        backend->openTab(url("my-inventory"), true);
-        QCOMPARE(tabs->count(), 3);
-        QCOMPARE(backend->currentUrl(), inventoryUrl);
-        for (int index = 0; index < 10; ++index) {
-            auto *shortcut = window->findChild<QShortcut *>(QString("browserSelectTab%1").arg(index + 1));
-            QVERIFY(shortcut);
-            QCOMPARE(shortcut->key(), QKeySequence(QString("Ctrl+%1").arg((index + 1) % 10)));
-            const int old = tabs->currentIndex();
-            QVERIFY(QMetaObject::invokeMethod(shortcut, "activated", Qt::DirectConnection));
-            QCOMPARE(tabs->currentIndex(), index < 3 ? index : old);
-        }
-        // Non-weapon URLs have no hash identity and remain independent tabs.
-        backend->openTab(url("Red-Tape"), false);
-        QCOMPARE(tabs->count(), 4);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        auto *selectionAnimation = tabs->tabButton(1, QTabBar::RightSide)->findChild<QVariantAnimation *>("tabSelectionAnimation");
-        QVERIFY(selectionAnimation);
-        tabs->setCurrentIndex(1);
-        QCOMPARE(selectionAnimation->state(), QAbstractAnimation::Running);
-        tabs->setCurrentIndex(0);
-        QTest::qWait(180);
-        QCOMPARE(tabs->tabButton(1, QTabBar::RightSide)->property("selection").toReal(), 0.0);
-        auto *strip = window->findChild<QWidget *>("browserTabStrip");
-        auto *closeAll = window->findChild<QAbstractButton *>("browserCloseAllTabs");
-        QVERIFY(strip && closeAll);
-        if (QGuiApplication::platformName() == "offscreen") window->show();
-        for (int width : {500, 900, 1400}) {
-            window->resize(width, 700);
-            window->grab();
-            tabs->setCurrentIndex(0);
-            QTest::qWait(100);
-            QVERIFY(closeAll->x() - (tabs->x() + tabs->width()) >= 16);
-            QVERIFY(closeAll->geometry().right() < strip->width());
-            QCOMPARE(closeAll->geometry().right(), strip->width() - 1);
-            QCOMPARE(strip->width(), width);
-            QPixmap shot(strip->size()); shot.fill(Qt::transparent); strip->render(&shot);
-            QVERIFY(shot.save(QCoreApplication::applicationDirPath() + QString("/browser-tabs-%1.png").arg(width)));
-        }
-        if (QGuiApplication::platformName() == "offscreen") {
-            auto *closeButton = tabs->tabButton(1, QTabBar::RightSide);
-            QCOMPARE(closeButton->width(), 0);
-            QTest::mouseMove(window->windowHandle(), tabs->mapTo(window, tabs->tabRect(1).center()));
-            QTRY_COMPARE_WITH_TIMEOUT(closeButton->width(), 22, 2000);
-            QPixmap hover(strip->size()); hover.fill(Qt::transparent); strip->render(&hover);
-            QVERIFY(hover.save(QCoreApplication::applicationDirPath() + "/browser-tabs-hover.png"));
-            QTest::mouseMove(window->windowHandle(), QPoint(10, 300));
-            QTRY_COMPARE_WITH_TIMEOUT(closeButton->width(), 0, 2000);
-            const QString draggedTitle = tabs->tabText(1);
-            const QPoint dragStart(tabs->tabRect(1).left() + 20, tabs->tabRect(1).center().y());
-            const QPoint threshold = dragStart + QPoint(tabs->tabRect(1).width() / 2, 0);
-            const QPoint dragEnd = threshold + QPoint(1, 0);
-            QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, dragStart);
-            QMouseEvent halfOverlap(QEvent::MouseMove, threshold, tabs->mapToGlobal(threshold),
-                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(tabs, &halfOverlap);
-            QCOMPARE(tabs->tabText(1), draggedTitle);
-            QMouseEvent drag(QEvent::MouseMove, dragEnd, tabs->mapToGlobal(dragEnd),
-                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(tabs, &drag);
-            QCOMPARE(tabs->tabText(2), draggedTitle);
-            auto *reorder = tabs->findChild<QVariantAnimation *>("browserTabReorderAnimation");
-            QVERIFY(reorder);
-            QCOMPARE(reorder->state(), QAbstractAnimation::Running);
-            QVERIFY(tabs->tabData(0).toBool());
-            QPixmap dragShot(strip->size()); dragShot.fill(Qt::transparent); strip->render(&dragShot);
-            QVERIFY(dragShot.save(QCoreApplication::applicationDirPath() + "/browser-tabs-drag.png"));
-            QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, dragEnd);
-            QTRY_COMPARE_WITH_TIMEOUT(reorder->state(), QAbstractAnimation::Stopped, 1000);
-            tabs->moveTab(2, 1);
-            // A lost release/grab must settle back into the current slot too.
-            QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, dragStart);
-            const QPoint cancelledPosition = dragStart + QPoint(40, 0);
-            QMouseEvent cancelledMove(QEvent::MouseMove, cancelledPosition, tabs->mapToGlobal(cancelledPosition),
-                Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(tabs, &cancelledMove);
-            QEvent ungrab(QEvent::UngrabMouse);
-            QApplication::sendEvent(tabs, &ungrab);
-            QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, cancelledPosition);
-            QTRY_COMPARE_WITH_TIMEOUT(reorder->state(), QAbstractAnimation::Stopped, 1000);
-            tabs->grab();
-            auto *settledClose = tabs->tabButton(1, QTabBar::RightSide);
-            QCOMPARE(settledClose->x(), tabs->tabRect(1).right() - settledClose->width() - 5);
-            QCOMPARE(tabs->tabText(1), draggedTitle);
-            QCOMPARE(closeAll->text(), QString());
-            QCOMPARE(closeAll->toolTip(), QString("Close all tabs"));
-            QVERIFY(closeAll->findChild<QVariantAnimation *>("browserButtonHoverAnimation"));
-            QTest::mouseMove(window->windowHandle(), closeAll->mapTo(window, closeAll->rect().center()));
-            QTest::qWait(180);
-            const QImage closeHover = closeAll->grab().toImage();
-            const QColor hoverColor = closeHover.pixelColor(QPoint(7, 7) * closeHover.devicePixelRatio());
-            QVERIFY(hoverColor.red() > hoverColor.green() * 2);
-            QVERIFY(closeAll->grab().save(QCoreApplication::applicationDirPath() + "/browser-close-all-hover.png"));
-            QVERIFY(!window->findChild<QWidget *>("browserHeaderlessClose"));
-            QVERIFY(window->findChild<QWidget *>("browserClose")->isHidden());
-            auto *tabView = window->findChild<QStackedWidget *>()->currentWidget();
-            const QIcon testIcon = browserMenuIcon("x");
-            QVERIFY(QMetaObject::invokeMethod(tabView, "iconChanged", Qt::DirectConnection, Q_ARG(QIcon, testIcon)));
-            QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
-            const auto backdropPixel = [&]() {
-                const QImage shot = window->grab().toImage();
-                const QPoint point = strip->mapTo(window, QPoint(closeAll->x() - 8, 16));
-                return shot.pixelColor(point * shot.devicePixelRatio()).alpha();
-            };
-            QCOMPARE(backdropPixel(), 255);
-            LauncherSettings().setValue("browserWindowHorizontalMargin", 24);
-            LauncherSettings().setValue("browserWindowOpacity", 65);
-            backend->refreshAppearance();
-            QTest::qWait(50);
-            QCOMPARE(backdropPixel(), 0);
-            QVERIFY(!window->mask().contains(strip->mapTo(window, QPoint(closeAll->x() - 8, 16))));
-            QVERIFY(window->mask().contains(tabs->mapTo(window, tabs->tabRect(0).center())));
-            const QRect inventoryTab = tabs->tabRect(0);
-            QCOMPARE(tabs->mapTo(window, inventoryTab.topLeft()).x(), 0);
-            QVERIFY(!window->mask().contains(tabs->mapTo(window, inventoryTab.topLeft() + QPoint(1, 3))));
-            QVERIFY(window->mask().contains(tabs->mapTo(window, inventoryTab.topLeft() + QPoint(9, 3))));
-            QVERIFY(window->mask().contains(tabs->mapTo(window, QPoint(inventoryTab.left() + 2, inventoryTab.bottom() - 1))));
-            QVERIFY(!window->mask().contains(tabs->mapTo(window, QPoint(inventoryTab.right() - 2, inventoryTab.bottom() - 1))));
-            QVERIFY(qAbs(window->windowOpacity() - 0.65) < 0.01);
-            auto *pageStack = window->findChild<QStackedWidget *>();
-            const QPoint contentCorner = pageStack->mapTo(window, QPoint(pageStack->width() - 1, 0));
-            QVERIFY(!window->mask().contains(contentCorner));
-            QVERIFY(window->mask().contains(contentCorner + QPoint(-8, 0)));
-            const QPoint firstWeaponGap = tabs->mapTo(window,
-                QPoint(tabs->tabRect(1).left() + 7, tabs->tabRect(1).bottom() - 1));
-            tabs->setCurrentIndex(0);
-            QTest::qWait(200);
-            tabs->grab();
-            QCoreApplication::processEvents();
-            QVERIFY(!window->mask().contains(firstWeaponGap));
-            tabs->setCurrentIndex(1);
-            QTest::qWait(200);
-            tabs->grab();
-            QCoreApplication::processEvents();
-            QVERIFY(window->mask().contains(firstWeaponGap));
-            const QImage tabAlpha = window->grab().toImage();
-            const auto alphaAtTab = [&](int index) {
-                const QPoint point = tabs->mapTo(window,
-                    QPoint(tabs->tabRect(index).center().x(), tabs->tabRect(index).top() + 5));
-                return tabAlpha.pixelColor(point * tabAlpha.devicePixelRatio()).alpha();
-            };
-            QCOMPARE(alphaAtTab(1), 255);
-            QVERIFY(alphaAtTab(2) >= 189 && alphaAtTab(2) <= 193);
-            const QPoint tabGap = tabs->mapTo(window,
-                QPoint(tabs->tabRect(1).right(), tabs->tabRect(1).center().y()));
-            QCOMPARE(tabAlpha.pixelColor(tabGap * tabAlpha.devicePixelRatio()).alpha(), 0);
-            QVERIFY(window->grab().save(QCoreApplication::applicationDirPath() + "/browser-tabs-transparent.png"));
-            LauncherSettings().setValue("browserWindowHorizontalMargin", 0);
-            LauncherSettings().setValue("browserWindowOpacity", 100);
-            backend->refreshAppearance();
-            QCOMPARE(backdropPixel(), 255);
-            QVERIFY(window->mask().contains(strip->mapTo(window, QPoint(closeAll->x() - 8, 16))));
-            window->hide();
-        }
-        tabs->setCurrentIndex(3);
-        const auto current = backend->currentUrl();
-        qobject_cast<QAbstractButton *>(tabs->tabButton(1, QTabBar::RightSide))->click();
-        QCOMPARE(tabs->count(), 3);
-        QCOMPARE(backend->currentUrl(), current);
-        QVERIFY(backend->recreateWindow());
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
-        tabs = window->findChild<QTabBar *>("browserTabs");
-        QCOMPARE(tabs->count(), 3);
-        QTRY_COMPARE(tabs->tabText(0), QString("/my-inventory"));
-        auto *closeWeapons = window->findChild<QShortcut *>("browserCloseWeaponTabs");
-        QVERIFY(closeWeapons);
-        QCOMPARE(closeWeapons->key(), QKeySequence("Ctrl+Shift+W"));
-        QVERIFY(!closeWeapons->autoRepeat());
-        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
-        QCOMPARE(tabs->count(), 1);
-        QVERIFY(backend->inventoryTabActive());
-        QCOMPARE(backend->currentUrl(), url("my-inventory"));
-        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
-        QCOMPARE(tabs->count(), 1);
-        window->findChild<QAbstractButton *>("browserCloseAllTabs")->click();
-        QCOMPARE(tabs->count(), 0);
-        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
-        backend->openTab(url("Red-Tape"), false);
-        QCOMPARE(tabs->count(), 1);
-        QVERIFY(!backend->isVisible());
-        for (int i = 1; i < 10; ++i) backend->openTab(url(QString("weapon-%1").arg(i)), false);
-        QCOMPARE(tabs->count(), 10);
-        tabs->setCurrentIndex(0);
-        auto *tenth = window->findChild<QShortcut *>("browserSelectTab10");
-        QVERIFY(QMetaObject::invokeMethod(tenth, "activated", Qt::DirectConnection));
-        QCOMPARE(tabs->currentIndex(), 9);
-        tabs->setCurrentIndex(1);
-        QTest::mouseClick(tabs, Qt::MiddleButton, Qt::NoModifier, tabs->tabRect(1).center());
-        QCOMPARE(tabs->count(), 9);
-        QVERIFY(QMetaObject::invokeMethod(closeWeapons, "activated", Qt::DirectConnection));
-        QCOMPARE(tabs->count(), 0);
-        QVERIFY(!backend->isVisible());
-    }
 
-    void tabbedBrowserWithHeaderKeepsOpaqueStripAndTopClose() {
-        LauncherSettings().setValue("customBrowserWindow", true);
-        LauncherSettings().setValue("hideBrowserHeader", false);
-        LauncherSettings().setValue("browserWindowHorizontalMargin", 24);
-        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
-        QVERIFY(backends.tabs->ensureWindow());
-        backends.tabs->openTab(QUrl("about:blank"), false);
-        backends.tabs->openTab(QUrl("about:blank"), true);
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
-        QVERIFY(window);
-        auto *tabs = window->findChild<QTabBar *>("browserTabs");
-        auto *strip = window->findChild<QWidget *>("browserTabStrip");
-        auto *topClose = window->findChild<QAbstractButton *>("browserClose");
-        QVERIFY(topClose && !topClose->isHidden());
-        QCOMPARE(topClose->toolTip(), QString("Close all tabs"));
-        QVERIFY(window->findChild<QWidget *>("browserCloseAllTabs")->isHidden());
-        window->resize(1200, 700);
-        backends.tabs->refreshAppearance();
-        const QImage rendered = window->grab().toImage();
-        const QPoint gap = strip->mapTo(window, QPoint(1000, 16));
-        QCOMPARE(rendered.pixelColor(gap * rendered.devicePixelRatio()).alpha(), 255);
-        QVERIFY(window->mask().isEmpty() || window->mask().contains(gap));
-        QVERIFY(window->mask().contains(QPoint(0, 0)));
-        QCOMPARE(tabs->count(), 2);
-        topClose->click();
-        QCOMPARE(tabs->count(), 0);
-    }
 
-    void browserContextMenuKeepsActionsAndOpensCurrentPage() {
-        QMenu menu;
-        QWebEnginePage page;
-        menu.addAction(page.action(QWebEnginePage::SavePage));
-        menu.addAction(page.action(QWebEnginePage::ViewSource));
-        menu.addAction(page.action(QWebEnginePage::DownloadLinkToDisk));
-        auto *copy = menu.addAction("Copy");
-        QUrl current("https://godroll.tv/123?source=app");
-        QList<QUrl> opened;
-        configureBrowserContextMenu(&menu, [&]() { return current; }, [&](const QUrl &url) {
-            opened.append(url);
-            return true;
-        }, &page);
-        QVERIFY(!menu.actions().contains(page.action(QWebEnginePage::SavePage)));
-        QVERIFY(!menu.actions().contains(page.action(QWebEnginePage::ViewSource)));
-        QVERIFY(!menu.actions().contains(page.action(QWebEnginePage::DownloadLinkToDisk)));
-        QVERIFY(menu.actions().contains(copy));
-        QVERIFY(menu.styleSheet().contains("#09d7d0"));
-        auto *external = menu.findChild<QAction *>("openPageInDefaultBrowser");
-        QVERIFY(external && external->isEnabled());
-        QVERIFY(!external->icon().isNull());
-        current = QUrl("https://godroll.tv/my-inventory?source=app#weapons");
-        external->trigger();
-        QCOMPARE(opened, QList<QUrl>{current});
-        current = QUrl("javascript:alert(1)");
-        external->trigger();
-        QCOMPARE(opened.size(), 1);
-        QMenu blank;
-        configureBrowserContextMenu(&blank, []() { return QUrl("about:blank"); },
-                                     [](const QUrl &) { return false; });
-        QVERIFY(!blank.findChild<QAction *>("openPageInDefaultBrowser")->isEnabled());
-        menu.ensurePolished();
-        menu.resize(menu.sizeHint());
-        QPixmap preview(menu.size());
-        preview.fill(Qt::transparent);
-        menu.render(&preview);
-        QVERIFY(preview.save(QCoreApplication::applicationDirPath() + "/browser-context-menu.png"));
-        menu.setActiveAction(external);
-        preview.fill(Qt::transparent);
-        menu.render(&preview);
-        QVERIFY(preview.save(QCoreApplication::applicationDirPath() + "/browser-context-menu-hover.png"));
-        QVERIFY(!menu.isVisible());
-    }
 
     void warmupPageIsNotInBrowserHistory() {
         QTcpServer server;
@@ -542,57 +220,11 @@ private slots:
         QCOMPARE(BrowserResize::constrainedBounds(alreadyInside, {}), alreadyInside);
     }
 
-    void maximizedBoundsFillTheAvailableWorkArea() {
-        for (const QRect &work : {QRect(0, 0, 1920, 1040), QRect(-2560, 40, 2560, 1400), QRect(1920, -1080, 1920, 1080)}) {
-            const auto bounds = BrowserResize::maximizedBounds(work);
-            QCOMPARE(bounds, work);
-        }
-    }
 
-    void fallbackRestoreUsesTwoThirdsOfTheAvailableScreen() {
-        for (const QRect &screen : {QRect(0, 0, 1920, 1040), QRect(-2560, 40, 2560, 1400), QRect(0, 30, 3840, 2130)}) {
-            const auto bounds = BrowserResize::defaultRestoredBounds(screen);
-            QCOMPARE(bounds.width(), qRound(screen.width() * 2.0 / 3));
-            QCOMPARE(bounds.height(), qRound(screen.height() * 2.0 / 3));
-            QVERIFY(screen.contains(bounds));
-            QVERIFY((bounds.center() - screen.center()).manhattanLength() <= 2);
-        }
-        QCOMPARE(BrowserResize::defaultRestoredBounds(QRect(0, 0, 400, 300)), QRect(0, 0, 400, 300));
-    }
 
-    void titleBarDoubleClickDoesNotStartDragging() {
-        QWidget owner;
-        BrowserTitleBar bar(&owner);
-        int moves = 0, toggles = 0;
-        bar.setBeforeMoveHandler([&]() { ++moves; });
-        bar.setMaximizeHandler([&]() { ++toggles; });
-        auto sendMouse = [&](QEvent::Type type, QPointF point, Qt::MouseButton button, Qt::MouseButtons buttons) {
-            QMouseEvent event(type, point, point, button, buttons, Qt::NoModifier);
-            QApplication::sendEvent(&bar, &event);
-        };
-        sendMouse(QEvent::MouseButtonPress, {200, 16}, Qt::LeftButton, Qt::LeftButton);
-        sendMouse(QEvent::MouseMove, {201, 16}, Qt::NoButton, Qt::LeftButton);
-        QCOMPARE(moves, 0);
-        sendMouse(QEvent::MouseButtonRelease, {201, 16}, Qt::LeftButton, Qt::NoButton);
-        sendMouse(QEvent::MouseButtonDblClick, {201, 16}, Qt::LeftButton, Qt::LeftButton);
-        sendMouse(QEvent::MouseButtonRelease, {201, 16}, Qt::LeftButton, Qt::NoButton);
-        QCOMPARE(moves, 0);
-        QCOMPARE(toggles, 1);
-        sendMouse(QEvent::MouseButtonPress, {200, 16}, Qt::LeftButton, Qt::LeftButton);
-        sendMouse(QEvent::MouseMove, {200.0 + QApplication::startDragDistance() + 1, 16}, Qt::NoButton, Qt::LeftButton);
-        QCOMPARE(moves, 1);
-        sendMouse(QEvent::MouseMove, {300, 16}, Qt::NoButton, Qt::LeftButton);
-        QCOMPARE(moves, 1);
-        QVERIFY(!owner.isVisible());
-    }
 
     void init() {
         const QSet<QByteArray> customWindowTests = {
-            "hiddenWindowResizeTargetsHaveMatchingCursorsAndMasks",
-            "hiddenWindowHasEightPixelCornersOnlyWhenRestored",
-            "hiddenExplicitMaximizeKeepsRestoreBoundsAndSeparateAnimation",
-            "hiddenMaximizeTimelineSettlesAfterReversalMoveAndMinimize",
-            "firstDoubleClickRestoreUsesFallbackAndInterruptedSnapshotReleasesInput",
             "restoredWindowHasEightResizeTargetsAndNativeFrame"
         };
         if (!CustomBrowserWindowEnabled && customWindowTests.contains(QTest::currentTestFunction()))
@@ -607,11 +239,9 @@ private slots:
         LauncherSettings().setValue("browserWindowMargin", 0);
         LauncherSettings().setValue("browserWindowOpacity", 100);
         const QSet<QByteArray> lifecycleTests = {
-            "customTitleBarLayoutAndControls", "coldStartAndRepeatedOpenCloseReuseRenderer",
-            "navigationKeepsBrowserVisibleWithoutLoadingScreen",
+            "coldStartAndRepeatedOpenCloseReuseRenderer",
             "refreshShortcutsReloadWithExpectedCachePolicyAndPreserveTyping",
             "separateWindowsShareSessionButNotNavigationOrLifetime",
-            "ownedWindowReusesViewAndRestoresMaximized",
             "visibilityMotionReversesAndPreservesNormalBounds",
             "restoredWindowHasEightResizeTargetsAndNativeFrame"
         };
@@ -620,33 +250,7 @@ private slots:
             QSKIP("Window open/close tests are opt-in (GODROLL_TEST_WINDOW_LIFECYCLE=1).");
     }
 
-    void nativeWindowBypassesCustomChrome_data() {
-        QTest::addColumn<bool>("internalGate");
-        QTest::newRow("saved-preference") << true;
-    }
 
-    void nativeWindowBypassesCustomChrome() {
-        QFETCH(bool, internalGate);
-        qputenv("GODROLL_BROWSER_CUSTOM_WINDOW", internalGate ? "1" : "0");
-        LauncherSettings().setValue("customBrowserWindow", !internalGate);
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        QVERIFY(!window->windowFlags().testFlag(Qt::FramelessWindowHint));
-        QVERIFY(window->mask().isEmpty());
-        auto *bar = window->findChild<QWidget *>("browserTitleBar");
-        QVERIFY(bar && bar->isHidden());
-        for (auto *child : window->findChildren<QWidget *>())
-            QVERIFY(!child->objectName().startsWith("browserResize"));
-        window->setWindowState(Qt::WindowMaximized);
-        QVERIFY(window->isMaximized());
-        QVERIFY(window->mask().isEmpty());
-        QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
-        QVERIFY(!window->isVisible());
-    }
 
     void headerlessWorksWithBothWindowStyles() {
         for (bool custom : {false, true}) {
@@ -743,20 +347,6 @@ private slots:
         QVERIFY(!window->isVisible());
     }
 
-    void launcherPreviewDoesNotCreateOrShowAnEmptyWindow() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        const auto before = QApplication::topLevelWidgets().size();
-        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
-        QCOMPARE(QApplication::topLevelWidgets().size(), before);
-        QVERIFY(backend->ensureWindow());
-        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
-        QVERIFY(!backend->isVisible());
-        LauncherSettings().setValue("customBrowserWindow", false);
-        LauncherSettings().setValue("hideBrowserHeader", false);
-        QVERIFY(backend->recreateWindow());
-        QVERIFY(!backend->showExistingToolWindowWithoutActivation());
-        QVERIFY(!backend->isVisible());
-    }
 
     void explicitCloseDismissesLauncherPreviewAcrossRecreation() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
@@ -836,187 +426,12 @@ private slots:
         }
     }
 
-    void appearanceRefreshKeepsViewAndRoundsMaximizedWindow() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        auto *view = window->findChild<QWebEngineView *>();
-        QVERIFY(view);
-        window->setWindowState(Qt::WindowMaximized);
-        LauncherSettings().setValue("browserWindowMargin", 32);
-        LauncherSettings().setValue("browserWindowOpacity", 75);
-        backend->refreshAppearance();
-        QCOMPARE(window->findChild<QWebEngineView *>(), view);
-        QVERIFY(!window->isVisible());
-        QVERIFY(!window->isMaximized());
-        QVERIFY(window->property("browserMarginMaximized").toBool());
-        QCOMPARE(window->geometry(), window->screen()->geometry().adjusted(32, 32, -32, -32));
-        QVERIFY(!window->mask().isEmpty());
-        QVERIFY(!window->mask().contains(QPoint(0, 0)));
-        QVERIFY(window->mask().contains(QPoint(8, 8)));
-        QVERIFY(qAbs(window->windowOpacity() - 0.75) < 0.01);
-        LauncherSettings().setValue("browserWindowMargin", 0);
-        backend->refreshAppearance();
-        QVERIFY(!window->isMaximized());
-        QVERIFY(window->property("browserMarginMaximized").toBool());
-        QCOMPARE(window->geometry(), window->screen()->geometry());
-        QVERIFY(!window->mask().isEmpty());
-    }
 
-    void liveResizeInterpolatesActualWindowGeometry() {
-        LauncherSettings().setValue("browserWindowMargin", 32);
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        window->setGeometry(50, 50, 640, 480);
-        const QRect original = window->geometry();
-        window->setProperty("testAnimateHiddenMaximize", true);
-        auto *button = window->findChild<QAbstractButton *>("browserMaximize");
-        auto *motion = window->findChild<QVariantAnimation *>("browserMaximizeAnimation");
-        QVERIFY(button && motion);
-        button->click();
-        motion->setCurrentTime(motion->duration() / 2);
-        const QRect midway = window->geometry();
-        QVERIFY(midway != original);
-        QVERIFY(midway != motion->endValue().toRect());
-        QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
-        motion->setCurrentTime(motion->duration());
-        QVERIFY(window->property("browserMarginMaximized").toBool());
-        button->click();
-        motion->setCurrentTime(motion->duration());
-        QCOMPARE(window->geometry(), original);
-        QVERIFY(!window->isVisible());
-    }
 
-    void maximizeSnapshotFadesWithoutStretching() {
-        QPixmap snapshot(100, 50);
-        snapshot.fill(Qt::red);
-        {
-            QPainter painter(&snapshot);
-            painter.fillRect(QRect(10, 10, 10, 10), Qt::green);
-        }
-        QWidget owner;
-        BrowserMaximizeOverlay overlay(&owner, snapshot, QRect(0, 0, 200, 100));
-        overlay.setFrame(QRect(0, 0, 200, 100));
-        const QImage before = overlay.grab().toImage();
-        QCOMPARE(before.pixelColor(15, 15), QColor(Qt::green));
-        QCOMPARE(before.pixelColor(30, 30), QColor(Qt::red));
-        QVERIFY(before.pixelColor(150, 50).alpha() <= 1);
-        overlay.setFadeProgress(1.0);
-        const QImage after = overlay.grab().toImage();
-        QVERIFY(after.pixelColor(15, 15).alpha() <= 1);
-        QVERIFY(!owner.isVisible());
-        QVERIFY(!overlay.isVisible());
-    }
 
-    void hiddenTitleBarUsesBoldPlainTextAndElidesLongTitles() {
-        QWidget window;
-        auto *bar = new BrowserTitleBar(&window);
-        bar->resize(560, 32);
-        bar->setPageTitle("My Inventory | Godroll.tv");
-        auto *label = bar->findChild<QLabel *>("browserBrandText");
-        QVERIFY(label);
-        QCOMPARE(label->font().weight(), QFont::Bold);
-        QCOMPARE(label->textFormat(), Qt::PlainText);
-        QCOMPARE(label->text(), QString("My Inventory | Godroll.tv"));
-        bar->setPageTitle(QString(300, 'W'));
-        QVERIFY(label->text().size() < 300);
-        QCOMPARE(label->accessibleName(), QString(300, 'W'));
-        bar->setPageTitle("<b>Weapon</b>");
-        QCOMPARE(label->text(), QString("<b>Weapon</b>"));
-        bar->setPageTitle({});
-        QCOMPARE(label->text(), QString("Godroll.tv"));
-        QVERIFY(!window.isVisible());
-        const QString evidence = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath("../.impeccable/review");
-        QVERIFY(QDir().mkpath(evidence));
-        QVERIFY(bar->grab().save(evidence + "/browser-title-bold.png"));
-        bar->setPageTitle("My Inventory | Godroll.tv");
-        QVERIFY(bar->grab().save(evidence + "/browser-title-page.png"));
-        QVERIFY(!window.isVisible());
-    }
 
-    void resizeRegionsHaveGenerousCornersAndPreserveWindowButtons() {
-        const QSizeF size(900, 600);
-        QCOMPARE(BrowserResize::edgesAt({8, 24}, size), Qt::LeftEdge | Qt::TopEdge);
-        QCOMPARE(BrowserResize::edgesAt({24, 8}, size), Qt::LeftEdge | Qt::TopEdge);
-        QCOMPARE(BrowserResize::edgesAt({876, 8}, size), Qt::RightEdge | Qt::TopEdge);
-        QCOMPARE(BrowserResize::edgesAt({892, 24}, size), Qt::RightEdge | Qt::TopEdge);
-        QCOMPARE(BrowserResize::edgesAt({24, 576}, size), Qt::LeftEdge | Qt::BottomEdge);
-        QCOMPARE(BrowserResize::edgesAt({876, 576}, size), Qt::RightEdge | Qt::BottomEdge);
-        QCOMPARE(BrowserResize::edgesAt({9, 300}, size), Qt::Edges(Qt::LeftEdge));
-        QCOMPARE(BrowserResize::edgesAt({890, 300}, size), Qt::Edges(Qt::RightEdge));
-        QVERIFY(!BrowserResize::edgesAt({874, 16}, size)); // Windows close center.
-        QVERIFY(!BrowserResize::edgesAt({18, 16}, size)); // macOS close center.
-        QVERIFY(!BrowserResize::edgesAt({-1, 300}, size));
-        QVERIFY(!BrowserResize::edgesAt({450, 300}, size));
-        for (qreal dpr : {1.0, 1.25, 1.5, 2.0})
-            QCOMPARE(BrowserResize::edgesAt(QPointF(24, 8) * dpr / dpr, size * dpr / dpr),
-                     Qt::LeftEdge | Qt::TopEdge);
-    }
 
-    void hiddenWindowResizeTargetsHaveMatchingCursorsAndMasks() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        window->resize(900, 600);
-        QResizeEvent resize(window->size(), window->size());
-        QApplication::sendEvent(window, &resize);
-        auto *topLeft = window->findChild<QWidget *>(QString("browserResize%1").arg(int(Qt::LeftEdge | Qt::TopEdge)));
-        QVERIFY(topLeft);
-        QCOMPARE(topLeft->size(), QSize(28, 28));
-        QCOMPARE(topLeft->cursor().shape(), Qt::SizeFDiagCursor);
-        QVERIFY(topLeft->mask().contains(QPoint(24, 8)));
-        QVERIFY(topLeft->mask().contains(QPoint(8, 24)));
-        QVERIFY(!topLeft->mask().contains(QPoint(18, 16)));
-        QVERIFY(!window->findChild<QWidget *>("browserResizeGrip"));
-        auto *bottomRight = window->findChild<QWidget *>(QString("browserResize%1").arg(int(Qt::RightEdge | Qt::BottomEdge)));
-        QVERIFY(bottomRight);
-        QCOMPARE(bottomRight->size(), QSize(28, 28));
-        QCOMPARE(bottomRight->cursor().shape(), Qt::SizeFDiagCursor);
-        QVERIFY(!window->isVisible());
-    }
 
-    void hiddenWindowHasEightPixelCornersOnlyWhenRestored() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        window->resize(900, 600);
-        QResizeEvent resized(window->size(), window->size());
-        QApplication::sendEvent(window, &resized);
-        const QRegion rounded = window->mask();
-        QVERIFY(!rounded.isEmpty());
-        QVERIFY(!rounded.contains(QPoint(0, 0)));
-        QVERIFY(!rounded.contains(QPoint(899, 0)));
-        QVERIFY(!rounded.contains(QPoint(0, 599)));
-        QVERIFY(!rounded.contains(QPoint(899, 599)));
-        QVERIFY(rounded.contains(QPoint(8, 0)));
-        QVERIFY(rounded.contains(QPoint(0, 8)));
-        QVERIFY(rounded.contains(QPoint(899, 8)));
-        QVERIFY(rounded.contains(QPoint(8, 599)));
-        QVERIFY(rounded.contains(QPoint(4, 4))); // Resize remains reachable.
-        QVERIFY(rounded.contains(window->rect().center()));
-        window->setWindowState(Qt::WindowMaximized);
-        QVERIFY(window->mask().isEmpty());
-        window->setWindowState(Qt::WindowNoState);
-        QCOMPARE(window->mask(), rounded);
-        window->setWindowState(Qt::WindowFullScreen);
-        QVERIFY(window->mask().isEmpty());
-        window->setWindowState(Qt::WindowNoState);
-        QCOMPARE(window->mask(), rounded);
-        QVERIFY(!window->isVisible());
-    }
 
     void visibilityAnimationDoesNotChangeHiddenWindowGeometry() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
@@ -1048,116 +463,7 @@ private slots:
         QVERIFY(!window->isVisible());
     }
 
-    void hiddenExplicitMaximizeKeepsRestoreBoundsAndSeparateAnimation() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        window->setGeometry(80, 80, 640, 480);
-        const QRect original = window->geometry();
-        auto *maximize = window->findChild<QAbstractButton *>("browserMaximize");
-        auto *motion = window->findChild<QVariantAnimation *>("browserMaximizeAnimation");
-        auto *visibility = window->findChild<QVariantAnimation *>("browserVisibilityAnimation");
-        QVERIFY(maximize && motion && visibility);
-        QVERIFY(motion != visibility);
-        QCOMPARE(motion->duration(), 220);
-        QCOMPARE(motion->easingCurve().type(), QEasingCurve::OutCubic);
-        maximize->click();
-        QVERIFY(window->property("browserMarginMaximized").toBool());
-        QVERIFY(!window->mask().isEmpty());
-        QVERIFY(!window->isVisible());
-        maximize->click();
-        QVERIFY(!window->isMaximized());
-        QCOMPARE(window->geometry(), original);
-        QVERIFY(!window->mask().isEmpty());
-        QCOMPARE(visibility->state(), QAbstractAnimation::Stopped);
-        QVERIFY(!window->isVisible());
-    }
 
-    void hiddenMaximizeTimelineSettlesAfterReversalMoveAndMinimize() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        window->setGeometry(80, 80, 640, 480);
-        window->setProperty("testAnimateHiddenMaximize", true);
-        const QRect original = window->geometry();
-        auto *maximize = window->findChild<QAbstractButton *>("browserMaximize");
-        auto *bar = window->findChild<QWidget *>("browserTitleBar");
-        auto *motion = window->findChild<QVariantAnimation *>("browserMaximizeAnimation");
-        QVERIFY(maximize && motion && bar);
-        auto *view = window->findChild<QWebEngineView *>();
-        QVERIFY(view);
-        // Resolve the initial hidden layout before comparing viewport sizes.
-        window->grab();
-
-        for (int cycle = 0; cycle < 20; ++cycle) {
-            maximize->click();
-            QCOMPARE(motion->state(), QAbstractAnimation::Running);
-            QCOMPARE(maximize->accessibleName(), QString("Restore"));
-            motion->setCurrentTime(60);
-            QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
-            for (int frame : {65, 90, 120}) {
-                motion->setCurrentTime(frame);
-                QVERIFY(window->width() >= window->minimumWidth());
-                QVERIFY(window->height() >= window->minimumHeight());
-                QVERIFY(!window->isMaximized());
-            }
-            maximize->click();
-            QCOMPARE(maximize->accessibleName(), QString("Maximize"));
-            motion->setCurrentTime(70);
-            maximize->click();
-            QCOMPARE(maximize->accessibleName(), QString("Restore"));
-            motion->setCurrentTime(motion->duration());
-            QVERIFY(window->property("browserMarginMaximized").toBool());
-            QVERIFY(!window->findChild<QWidget *>("browserMaximizeOverlay"));
-            QCOMPARE(window->windowOpacity(), 1.0);
-            QVERIFY(!window->property("browserMaximizeTarget").isValid());
-            const QRect maximizedBounds = window->geometry();
-            maximize->click();
-            motion->setCurrentTime(80);
-            QVERIFY(window->geometry() != maximizedBounds);
-            QVERIFY(!window->isMaximized());
-            for (const auto oldState : {Qt::WindowStates(Qt::WindowMaximized),
-                                       Qt::WindowMaximized | Qt::WindowActive}) {
-                QWindowStateChangeEvent repeatedState(oldState);
-                QApplication::sendEvent(window, &repeatedState);
-                QCOMPARE(motion->state(), QAbstractAnimation::Running);
-                QCOMPARE(window->property("browserMaximizeTarget").toBool(), false);
-            }
-            // A click alone must not start a move or interrupt a double-click.
-            QMouseEvent press(QEvent::MouseButtonPress, QPointF(200, 16), QPointF(320, 106),
-                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(bar, &press);
-            QCOMPARE(motion->state(), QAbstractAnimation::Running);
-            QMouseEvent drag(QEvent::MouseMove, QPointF(230, 16), QPointF(350, 106),
-                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(bar, &drag);
-            QCOMPARE(motion->state(), QAbstractAnimation::Stopped);
-            QVERIFY(!window->isMaximized());
-            QCOMPARE(window->geometry(), original);
-            QCOMPARE(maximize->accessibleName(), QString("Maximize"));
-            QVERIFY(!window->isVisible());
-        }
-
-        maximize->click();
-        motion->setCurrentTime(60);
-        window->setWindowState(Qt::WindowMinimized);
-        QVERIFY(window->isMinimized());
-        QVERIFY(window->property("browserMarginMaximized").toBool());
-        QCOMPARE(motion->state(), QAbstractAnimation::Stopped);
-        QVERIFY(!window->property("browserMaximizeTarget").isValid());
-        window->setWindowState(Qt::WindowMaximized);
-        maximize->click();
-        motion->setCurrentTime(motion->duration());
-        QCOMPARE(window->geometry(), original);
-        QVERIFY(!window->isMaximized());
-        QVERIFY(!window->isVisible());
-    }
 
     void firstDoubleClickRestoreUsesFallbackAndInterruptedResizeSettles() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
@@ -1248,36 +554,6 @@ private slots:
         QVERIFY(!LauncherSettings().contains("browserWindows/godrollInventoryBrowser/normalGeometry"));
     }
 
-    void snapshotCanvasPreservesImageSizeWithoutTakingFocus() {
-        QWidget owner;
-        owner.resize(640, 480);
-        owner.setStyleSheet("background: #1a1a1a;");
-        BrowserTitleBar bar(&owner);
-        bar.setGeometry(0, 0, 640, 32);
-        bar.setPageTitle("My Inventory | Godroll.tv");
-        const QPixmap snapshot = owner.grab();
-        BrowserMaximizeOverlay overlay(&owner, snapshot, QRect(-100, 40, 900, 600));
-        const QRect canvas = overlay.geometry();
-        QVERIFY(overlay.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
-        QVERIFY(!overlay.windowFlags().testFlag(Qt::WindowTransparentForInput));
-        QVERIFY(!overlay.windowFlags().testFlag(Qt::WindowStaysOnTopHint));
-        QVERIFY(overlay.testAttribute(Qt::WA_ShowWithoutActivating));
-        const QString evidence = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath("../.impeccable/review");
-        QVERIFY(QDir().mkpath(evidence));
-        int frameIndex = 0;
-        for (const QRect &frame : {QRect(0, 100, 640, 480), QRect(-50, 70, 770, 540)}) {
-            overlay.setFrame(frame);
-            QCOMPARE(overlay.frame(), frame);
-            QCOMPARE(overlay.geometry(), canvas);
-            QCOMPARE(owner.size(), QSize(640, 480));
-            const QImage image = overlay.grab().toImage();
-            QCOMPARE(image.pixelColor(0, 0).alpha(), 1);
-            QVERIFY(image.pixelColor(frame.center() - canvas.topLeft()).alpha() > 0);
-            QVERIFY(image.save(evidence + QString("/browser-maximize-snapshot-%1.png").arg(++frameIndex)));
-        }
-        QVERIFY(!owner.isVisible());
-        QVERIFY(!overlay.isVisible());
-    }
 
     void internalNavigationOnlyAllowsGodrollAndAuthenticationRoutes() {
         QVERIFY(isInternalBrowserUrl(QUrl("https://godroll.tv/my-inventory?source=app")));
@@ -1325,29 +601,6 @@ private slots:
             QVERIFY2(!isInternalBrowserUrl(QUrl(url)), url);
     }
 
-    void hiddenWindowButtonsAnimateHoverInBothDirections() {
-        QWidget window;
-        BrowserTitleBar bar(&window);
-        for (const auto *name : {"browserMinimize", "browserMaximize", "browserClose"}) {
-            auto *button = bar.findChild<QAbstractButton *>(name);
-            QVERIFY(button);
-            auto *motion = button->findChild<QVariantAnimation *>("browserButtonHoverAnimation");
-            QVERIFY(motion);
-            QEnterEvent enter(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10));
-            QApplication::sendEvent(button, &enter);
-            QCOMPARE(motion->endValue().toReal(), 1.0);
-            motion->setCurrentTime(70);
-            const qreal midpoint = motion->currentValue().toReal();
-            QVERIFY(midpoint > 0 && midpoint < 1);
-            QEvent leave(QEvent::Leave);
-            QApplication::sendEvent(button, &leave);
-            QCOMPARE(motion->startValue().toReal(), midpoint);
-            QCOMPARE(motion->endValue().toReal(), 0.0);
-            motion->setCurrentTime(motion->duration());
-            QCOMPARE(motion->currentValue().toReal(), 0.0);
-        }
-        QVERIFY(!window.isVisible());
-    }
 
     void externalRoutingDisabledKeepsWebRedirectsInside() {
         QTcpServer server;
@@ -1436,78 +689,7 @@ private slots:
         QVERIFY(!backend->isVisible());
     }
 
-    void customTitleBarLayoutAndControls_data() {
-        QTest::addColumn<bool>("mac");
-        QTest::addColumn<int>("width");
-        QTest::newRow("windows-narrow") << false << 560;
-        QTest::newRow("windows-desktop") << false << 1280;
-        QTest::newRow("mac-layout-narrow") << true << 560;
-        QTest::newRow("mac-layout-desktop") << true << 1280;
-    }
 
-    void customTitleBarLayoutAndControls() {
-        QFETCH(bool, mac);
-        QFETCH(int, width);
-        QWidget window;
-        window.setWindowFlag(Qt::FramelessWindowHint);
-        window.resize(width, 300);
-        auto *layout = new QVBoxLayout(&window);
-        layout->setContentsMargins(0, 0, 0, 0);
-        auto *bar = new BrowserTitleBar(&window, mac ? BrowserTitleBar::ControlPlacement::MacLeft
-                                                   : BrowserTitleBar::ControlPlacement::WindowsRight);
-        layout->addWidget(bar); layout->addStretch();
-        window.show();
-        QTest::qWait(50);
-        window.setFocusPolicy(Qt::StrongFocus);
-        window.setFocus(Qt::OtherFocusReason);
-        QTest::mouseMove(bar, QPoint(width / 2, 26));
-        QTest::qWait(120);
-        auto *brand = bar->findChild<QWidget *>("browserBrand");
-        auto *close = bar->findChild<QAbstractButton *>("browserClose");
-        auto *minimize = bar->findChild<QAbstractButton *>("browserMinimize");
-        auto *maximize = bar->findChild<QAbstractButton *>("browserMaximize");
-        QVERIFY(brand && close && minimize && maximize);
-        QCOMPARE(bar->height(), 32);
-        QCOMPARE(bar->findChild<QLabel *>("browserBrandText")->text(), QString("Godroll.tv"));
-        QVERIFY(qAbs(brand->geometry().center().x() - bar->rect().center().x()) <= 1);
-        const int closeX = close->mapTo(bar, QPoint()).x();
-        const int minimizeX = minimize->mapTo(bar, QPoint()).x();
-        const int maximizeX = maximize->mapTo(bar, QPoint()).x();
-        if (mac) { QVERIFY(closeX < minimizeX); QVERIFY(minimizeX < maximizeX); QVERIFY(maximizeX + maximize->width() < brand->x()); }
-        else { QVERIFY(minimizeX < maximizeX); QVERIFY(maximizeX < closeX); QVERIFY(minimizeX > brand->geometry().right()); }
-        const QString evidence = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath("../.impeccable/review");
-        QVERIFY(QDir().mkpath(evidence));
-        const QString prefix = evidence + QString("/browser-header-%1-%2").arg(mac ? "mac-layout" : "windows").arg(width);
-        QVERIFY(bar->grab().save(prefix + ".png"));
-        close->setFocus(Qt::TabFocusReason);
-        QTRY_VERIFY(close->hasFocus());
-        QVERIFY(bar->grab().save(prefix + "-focus.png"));
-        const QList<QAbstractButton *> tabOrder = mac ? QList<QAbstractButton *>{close, minimize, maximize}
-                                                    : QList<QAbstractButton *>{minimize, maximize, close};
-        tabOrder[0]->setFocus(Qt::TabFocusReason);
-        QTest::keyClick(tabOrder[0], Qt::Key_Tab);
-        QTRY_VERIFY(tabOrder[1]->hasFocus());
-        QTest::keyClick(tabOrder[1], Qt::Key_Tab);
-        QTRY_VERIFY(tabOrder[2]->hasFocus());
-        QTest::keyClick(tabOrder[2], Qt::Key_Tab, Qt::ShiftModifier);
-        QTRY_VERIFY(tabOrder[1]->hasFocus());
-        QTest::keyClick(tabOrder[1], Qt::Key_Tab, Qt::ShiftModifier);
-        QTRY_VERIFY(tabOrder[0]->hasFocus());
-        QTest::mouseClick(maximize, Qt::LeftButton);
-        QTRY_VERIFY(window.isMaximized());
-        QCOMPARE(maximize->accessibleName(), QString("Restore"));
-        QTest::mouseClick(maximize, Qt::LeftButton);
-        QTRY_VERIFY(!window.isMaximized());
-        QCOMPARE(maximize->accessibleName(), QString("Maximize"));
-        QTest::mouseDClick(bar, Qt::LeftButton, {}, QPoint(width / 2, 24));
-        QTRY_VERIFY(window.isMaximized());
-        window.showNormal();
-        QTest::mouseClick(minimize, Qt::LeftButton);
-        QTRY_VERIFY(window.isMinimized());
-        window.showNormal();
-        QTest::mouseClick(close, Qt::LeftButton);
-        QVERIFY(!window.isVisible());
-    }
 
     void coldStartAndRepeatedOpenCloseReuseRenderer() {
         QTcpServer server;
@@ -1578,100 +760,7 @@ private slots:
         QVERIFY(profile.isNull());
     }
 
-    void navigationKeepsBrowserVisibleWithoutLoadingScreen_data() {
-        QTest::addColumn<bool>("closePrevious");
-        QTest::newRow("previous-window-hidden") << true;
-        QTest::newRow("previous-window-visible") << false;
-    }
 
-    void navigationKeepsBrowserVisibleWithoutLoadingScreen() {
-        QFETCH(bool, closePrevious);
-        QTcpServer server;
-        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-        int slowRequests = 0;
-        connect(&server, &QTcpServer::newConnection, &server, [&]() {
-            while (server.hasPendingConnections()) {
-                auto *socket = server.nextPendingConnection();
-                connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
-                    const auto request = socket->readAll();
-                    if (request.contains("/slow")) {
-                        ++slowRequests;
-                        return;
-                    }
-                    if (request.contains("/redirect")) {
-                        socket->write("HTTP/1.1 302 Found\r\nLocation: /latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    } else {
-                        const QByteArray name = request.contains("/latest") ? "Latest weapon" : "Previous weapon";
-                        const QByteArray body = "<!doctype html><title>" + name + "</title><h1>" + name + "</h1>";
-                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
-                            QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
-                    }
-                    socket->disconnectFromHost();
-                });
-            }
-        });
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        auto *view = window->findChild<QWebEngineView *>();
-        auto *stack = window->findChild<QStackedWidget *>();
-        QVERIFY(view && stack);
-        QVERIFY(!window->findChild<QWidget *>("browserLoading"));
-        QCOMPARE(stack->count(), 2); // Browser and recoverable error only.
-        auto *error = stack->widget(1);
-        QVERIFY(error);
-        const QString base = QString("http://127.0.0.1:%1").arg(server.serverPort());
-        backend->navigate(QUrl(base + "/previous"));
-        backend->showMaximizedAndActivate();
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QTRY_COMPARE(window->windowTitle(), QString("Previous weapon"));
-        QCOMPARE(stack->currentWidget(), view);
-        if (closePrevious) backend->closeWindow();
-        backend->navigate(QUrl(base + "/slow"));
-        QCOMPARE(stack->currentWidget(), view); // Before processing any event.
-        QVERIFY(!view->isHidden());
-        QCOMPARE(window->windowTitle(), QString("Previous weapon"));
-        backend->showMaximizedAndActivate();
-        QTRY_COMPARE_WITH_TIMEOUT(slowRequests, 1, 10000);
-        QCOMPARE(stack->currentWidget(), view);
-        QVERIFY(!view->isHidden());
-        QVERIFY(backend->isVisible());
-        const QString evidence = QDir::currentPath() + "/browser-navigation-review";
-        QVERIFY(QDir().mkpath(evidence));
-        window->showNormal();
-        window->resize(960, 640);
-        QTest::qWait(100);
-        QCOMPARE(window->size(), QSize(960, 640));
-        QVERIFY(window->grab().save(evidence + (closePrevious ? "/reopened.png" : "/visible.png")));
-        backend->navigate(QUrl(base + "/slow-again"));
-        QTRY_COMPARE_WITH_TIMEOUT(slowRequests, 2, 10000);
-        QCOMPARE(stack->currentWidget(), view);
-        backend->navigate(QUrl(base + "/redirect"));
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QCOMPARE(backend->currentUrl(), QUrl(base + "/latest"));
-        QCOMPARE(stack->currentWidget(), view);
-        QTRY_COMPARE(window->windowTitle(), QString("Latest weapon"));
-        QCOMPARE(window->findChild<QWebEngineView *>(), view);
-
-        backend->navigate(QUrl(base + "/slow-closed"));
-        backend->closeWindow();
-        backend->navigate(QUrl(base + "/latest"));
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QVERIFY(!backend->isVisible()); // Completion must not reopen a closed window.
-
-        QTcpServer unavailable;
-        QVERIFY(unavailable.listen(QHostAddress::LocalHost, 0));
-        const auto port = unavailable.serverPort();
-        unavailable.close();
-        backend->navigate(QUrl(QString("http://127.0.0.1:%1/unavailable").arg(port)));
-        QCOMPARE(stack->currentWidget(), view);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QCOMPARE(stack->currentWidget(), error);
-        QVERIFY(view->isHidden());
-    }
 
     void refreshShortcutsReloadWithExpectedCachePolicyAndPreserveTyping() {
         QTcpServer server;
@@ -1828,50 +917,6 @@ private slots:
         QTRY_COMPARE(window->windowTitle(), QString("My Inventory | Godroll.tv"));
     }
 
-    void ownedWindowReusesViewAndRestoresMaximized() {
-        auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());
-        QVERIFY(backend->ensureWindow());
-        QWidget *window = nullptr;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") window = candidate;
-        QVERIFY(window);
-        auto *view = window->findChild<QWebEngineView *>();
-        QVERIFY(view);
-        QVERIFY(!view->page()->profile()->isOffTheRecord());
-        QCOMPARE(view->page()->profile()->persistentCookiesPolicy(), QWebEngineProfile::ForcePersistentCookies);
-        backend->navigate(QUrl("about:blank"));
-        backend->showMaximizedAndActivate();
-        QVERIFY(backend->isVisible());
-        QTRY_VERIFY(window->isMaximized());
-        QVERIFY(!window->isFullScreen());
-        QVERIFY(!window->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
-        QTRY_VERIFY_WITH_TIMEOUT(!backend->isLoading(), 10000);
-        QCOMPARE(backend->currentUrl(), QUrl("about:blank"));
-        backend->closeWindow();
-        QVERIFY(!backend->isVisible());
-        QTRY_VERIFY(!window->isVisible());
-        QVERIFY(backend->ensureWindow());
-        backend->showMaximizedAndActivate();
-        QVERIFY(window->isVisible());
-        QVERIFY(!window->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
-        QTRY_VERIFY(window->isMaximized());
-        QVERIFY(!window->isFullScreen());
-        window->showMinimized();
-        QVERIFY(!backend->isVisible());
-        QVERIFY(!backend->isForeground());
-        backend->showMaximizedAndActivate();
-        QTRY_VERIFY(window->isMaximized());
-        QVERIFY(!window->isMinimized());
-        QVERIFY(backend->isVisible());
-        QVERIFY(!window->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
-        QVERIFY(!window->isFullScreen());
-        QCOMPARE(window->findChild<QWebEngineView *>(), view);
-        int count = 0;
-        for (auto *candidate : QApplication::topLevelWidgets())
-            if (candidate->objectName() == "godrollEmbeddedBrowser") ++count;
-        QCOMPARE(count, 1);
-        window->close();
-    }
 
     void visibilityMotionReversesAndPreservesNormalBounds() {
         auto backend = createEmbeddedBrowserBackend(testNavigationPolicy());

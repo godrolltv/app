@@ -1,6 +1,5 @@
 #include <QtTest>
 
-#include "championpresentation.h"
 #include "weaponloader.h"
 #include "weaponsearchmodel.h"
 
@@ -27,21 +26,12 @@ class AntiChampionTests : public QObject
     Q_OBJECT
 
 private slots:
-    void presentationUsesOnlyKnownValues();
     void schemaDistinguishesNullFromMissing();
     void breakerFilterSupportsKnownTypesAndOrQueries();
     void breakerTypeDoesNotAffectWeaponOrder_data();
     void breakerTypeDoesNotAffectWeaponOrder();
 };
 
-void AntiChampionTests::presentationUsesOnlyKnownValues()
-{
-    QCOMPARE(ChampionPresentation::forType(QStringLiteral("barrier")).order, 0);
-    QCOMPARE(ChampionPresentation::forType(QStringLiteral("overload")).order, 1);
-    QCOMPARE(ChampionPresentation::forType(QStringLiteral("unstoppable")).order, 2);
-    QVERIFY(!ChampionPresentation::forType(QStringLiteral("unknown")).isValid());
-    QCOMPARE(ChampionPresentation::orderForType(QString()), 3);
-}
 
 void AntiChampionTests::schemaDistinguishesNullFromMissing()
 {

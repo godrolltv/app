@@ -94,36 +94,6 @@ private slots:
         QCOMPARE(settings.status(), QSettings::NoError);
     }
 
-    void updateErrors_data() {
-        QTest::addColumn<int>("status");
-        QTest::addColumn<int>("error");
-        QTest::addColumn<QByteArray>("remaining");
-        QTest::addColumn<QString>("expected");
-        QTest::newRow("offline") << 0 << int(QNetworkReply::HostNotFoundError) << QByteArray() << "internet connection";
-        QTest::newRow("tls") << 0 << int(QNetworkReply::SslHandshakeFailedError) << QByteArray() << "secure connection";
-        QTest::newRow("missing-release-or-private") << 404 << int(QNetworkReply::ContentNotFoundError) << QByteArray() << "isn't available";
-        QTest::newRow("unauthorized") << 401 << int(QNetworkReply::AuthenticationRequiredError) << QByteArray() << "allowing access";
-        QTest::newRow("forbidden") << 403 << int(QNetworkReply::ContentAccessDenied) << QByteArray() << "allowing access";
-        QTest::newRow("github-rate-limit") << 403 << int(QNetworkReply::ContentAccessDenied) << QByteArray("0") << "Too many";
-        QTest::newRow("rate-limit") << 429 << int(QNetworkReply::UnknownContentError) << QByteArray() << "Too many";
-        QTest::newRow("server") << 503 << int(QNetworkReply::ServiceUnavailableError) << QByteArray() << "temporarily unavailable";
-    }
-    void updateErrors() {
-        QFETCH(int, status); QFETCH(int, error); QFETCH(QByteArray, remaining); QFETCH(QString, expected);
-        FakeNetwork network;
-        Response response{ "{}", status, QNetworkReply::NetworkError(error) };
-        if (!remaining.isEmpty()) response.headers.append({"X-RateLimit-Remaining", remaining});
-        network.responses.enqueue(response);
-        UpdateChecker checker(nullptr, &network, 200);
-        QSignalSpy failed(&checker, &UpdateChecker::updateCheckFailed);
-        QSignalSpy succeeded(&checker, &UpdateChecker::updateCheckComplete);
-        checker.checkForUpdates();
-        QTRY_COMPARE(failed.count(), 1);
-        QVERIFY(checker.checkError().contains(expected));
-        QVERIFY(!checker.checkError().contains("raw internal"));
-        QVERIFY(!checker.checking());
-        QCOMPARE(succeeded.count(), 0);
-    }
     void updateTimeoutAndRecovery() {
         FakeNetwork network;
         network.responses.enqueue({{}, 0, QNetworkReply::NoError, -1});

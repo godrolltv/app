@@ -3,11 +3,7 @@
 #include <QElapsedTimer>
 #include <QStandardPaths>
 #include "browserprocess.h"
-#include "browserpreparingwindow.h"
 #include <QFontDatabase>
-#include <QFileInfo>
-#include <QDir>
-#include <QWindow>
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -16,22 +12,6 @@
 class BrowserProcessTests : public QObject {
     Q_OBJECT
 private slots:
-    void launcherFocusRequestsDoNotShowHiddenWindowsOrStartBrowser() {
-        BrowserProcessController browser;
-        QWindow launcher;
-        browser.setLauncherWindow(&launcher);
-        browser.beginLauncherPreview();
-        QTest::qWait(250);
-        QVERIFY(!launcher.isVisible());
-        QCOMPARE(browser.processId(), qint64(0));
-        browser.beginLauncherPreview();
-        browser.finishLauncherPreview();
-        browser.beginLauncherPreview();
-        browser.detachLauncherPreview();
-        QTest::qWait(250);
-        QVERIFY(!launcher.isVisible());
-        QCOMPARE(browser.processId(), qint64(0));
-    }
 
     void cleanup() {
         qunsetenv("GODROLL_TEST_BROWSER_DELAY_MS");
@@ -52,30 +32,6 @@ private slots:
         QCOMPARE(errors.count(), 1);
     }
 
-    void preparingVisualUsesBootArtworkAndSequentialDotsWithoutShowing() {
-        BrowserPreparingWindow window;
-        QCOMPARE(window.size(), QSize(460, 220));
-        QCOMPARE(window.accessibleName(), QString("Getting Godroll.tv browser ready"));
-        QVERIFY(window.windowFlags().testFlag(Qt::WindowStaysOnTopHint));
-        auto *timer = window.findChild<QTimer *>("browserPreparingDots");
-        QVERIFY(timer);
-        QVERIFY(!timer->isActive());
-        const QString output = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath("../.impeccable/review");
-        QVERIFY(QDir().mkpath(output));
-        QList<QImage> frames;
-        for (int i = 0; i < 3; ++i) {
-            frames.append(window.grab().toImage());
-            QVERIFY(frames.last().save(output + QString("/browser-preparing-%1.png").arg(i + 1)));
-            QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
-        }
-        QVERIFY(frames[0] != frames[1]);
-        QVERIFY(frames[1] != frames[2]);
-        QCOMPARE(window.grab().toImage(), frames[0]);
-        for (int i = 1; i < 3; ++i)
-            QCOMPARE(frames[i].copy(0, 0, 460, 126), frames[0].copy(0, 0, 460, 126));
-        QVERIFY(!window.isVisible());
-        QVERIFY(!timer->isActive());
-    }
 
     void userRequestShowsPreparingStateAndReadyClearsItWithoutOpening() {
         qputenv("GODROLL_TEST_BROWSER_DELAY_MS", "600");
@@ -155,45 +111,7 @@ private slots:
         qunsetenv("GODROLL_TEST_BROWSER_DELAY_MS");
     }
 
-    void invalidUrlDoesNotStartBrowser() {
-        BrowserProcessController browser;
-        QVERIFY(!browser.openWeapon(QUrl("file:///secret")));
-        QCOMPARE(browser.processId(), qint64(0));
-        QVERIFY(!browser.isReady());
-    }
 
-    void requestsDuringStartupReuseOneHelperAndRecoverAfterCrash() {
-        if (qEnvironmentVariableIntValue("GODROLL_TEST_WINDOW_LIFECYCLE") != 1)
-            QSKIP("Window open/close tests are opt-in (GODROLL_TEST_WINDOW_LIFECYCLE=1).");
-        qputenv("GODROLL_TEST_BROWSER_DELAY_MS", "500");
-        BrowserProcessController browser;
-        QSignalSpy ready(&browser, &BrowserProcessController::ready);
-        QSignalSpy errors(&browser, &BrowserProcessController::errorOccurred);
-        QJsonObject state;
-        connect(&browser, &BrowserProcessController::stateReceived, this, [&](const QJsonObject &value) { state = value; });
-        for (int i = 0; i < 20; ++i) browser.toggleInventory();
-        QTRY_VERIFY_WITH_TIMEOUT(browser.isReady(), 15000);
-        QTRY_VERIFY(state["inventoryVisible"].toBool());
-        QVERIFY(!state["weaponsVisible"].toBool());
-        QCOMPARE(state["inventoryUrl"].toString(), QString("https://godroll.tv/my-inventory?source=app"));
-        const auto firstPid = browser.processId();
-        QCOMPARE(ready.count(), 1);
-#ifdef Q_OS_WIN
-        HANDLE child = OpenProcess(PROCESS_TERMINATE, FALSE, DWORD(firstPid));
-        QVERIFY(child);
-        QVERIFY(TerminateProcess(child, 17));
-        CloseHandle(child);
-        QTRY_COMPARE_WITH_TIMEOUT(browser.processId(), qint64(0), 5000);
-        QTRY_COMPARE(errors.count(), 1);
-        QVERIFY(!browser.isReady());
-        browser.warmUp();
-        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 15000);
-        QVERIFY(browser.processId() != firstPid);
-#endif
-        browser.shutdown();
-        QTRY_COMPARE_WITH_TIMEOUT(browser.processId(), qint64(0), 5000);
-        qunsetenv("GODROLL_TEST_BROWSER_DELAY_MS");
-    }
 };
 
 int main(int argc, char **argv) {

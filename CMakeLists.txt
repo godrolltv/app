@@ -218,12 +218,7 @@ if(BUILD_TESTING)
         src/weaponsearchmodel.cpp src/weaponsearchmodel.h
     )
     target_include_directories(GodrollSettingsTests PRIVATE src)
-    target_compile_definitions(GodrollSettingsTests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(GodrollSettingsTests PRIVATE Qt6::Core Qt6::Widgets Qt6::Quick Qt6::Test)
-    qt_add_resources(GodrollSettingsTests settings_test_assets
-        PREFIX "/qt/qml/GodrollLauncher"
-        FILES resources/logo.svg resources/close-icon.svg resources/lock-icon.svg resources/unlock-icon.svg resources/search-icon.svg resources/fonts/SpaceGrotesk.ttf
-    )
     add_test(NAME settings_and_browser_preferences COMMAND GodrollSettingsTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/settings-test-results.txt,txt")
     set_tests_properties(settings_and_browser_preferences PROPERTIES
@@ -234,7 +229,6 @@ if(BUILD_TESTING)
     if(WIN32)
         qt_add_executable(GodrollAppWindowTests
             tests/app_window_tests.cpp
-            src/appwindowcontroller.cpp src/appwindowcontroller.h
             src/globalhotkey.cpp src/globalhotkey.h
         )
         target_include_directories(GodrollAppWindowTests PRIVATE src)
