@@ -22,12 +22,12 @@ class WeaponSearchModel : public QAbstractListModel
     Q_PROPERTY(bool customBrowserWindowAvailable READ customWindowAvailable CONSTANT)
     Q_PROPERTY(bool customBrowserWindow READ customBrowserWindow WRITE setCustomBrowserWindow NOTIFY customBrowserWindowChanged)
     Q_PROPERTY(bool hideBrowserHeader READ hideBrowserHeader WRITE setHideBrowserHeader NOTIFY hideBrowserHeaderChanged)
-    Q_PROPERTY(bool useBrowserTabs READ useBrowserTabs WRITE setUseBrowserTabs NOTIFY useBrowserTabsChanged)
+    Q_PROPERTY(bool tabbedBrowsing READ tabbedBrowsing WRITE setTabbedBrowsing NOTIFY tabbedBrowsingChanged)
     Q_PROPERTY(int browserWindowMargin READ windowMargin WRITE setWindowMargin NOTIFY browserAppearanceChanged)
     Q_PROPERTY(int browserWindowHorizontalMargin READ horizontalWindowMargin WRITE setHorizontalWindowMargin NOTIFY browserAppearanceChanged)
     Q_PROPERTY(bool browserMarginsLocked READ browserMarginsLocked WRITE setBrowserMarginsLocked NOTIFY browserMarginsLockedChanged)
     Q_PROPERTY(int browserWindowVerticalMargin READ verticalWindowMargin WRITE setVerticalWindowMargin NOTIFY browserAppearanceChanged)
-    Q_PROPERTY(int browserWindowOpacity READ windowOpacity WRITE setWindowOpacity NOTIFY browserAppearanceChanged)
+    Q_PROPERTY(qreal browserWindowOpacity READ windowOpacity WRITE setWindowOpacity NOTIFY browserAppearanceChanged)
     Q_PROPERTY(QStringList activeSourceFilters READ activeSourceFilters NOTIFY activeSourceFiltersChanged)
     Q_PROPERTY(QVariantList activeTraitFilters READ activeTraitFilters NOTIFY activeTraitFiltersChanged)
     Q_PROPERTY(QVariantList activeBreakerFilters READ activeBreakerFilters NOTIFY activeBreakerFiltersChanged)
@@ -87,8 +87,8 @@ public:
     void setCustomBrowserWindow(bool enabled);
     bool hideBrowserHeader() const;
     void setHideBrowserHeader(bool enabled);
-    bool useBrowserTabs() const;
-    void setUseBrowserTabs(bool enabled);
+    bool tabbedBrowsing() const;
+    void setTabbedBrowsing(bool enabled);
     int windowMargin() const;
     int horizontalWindowMargin() const;
     bool browserMarginsLocked() const;
@@ -96,9 +96,9 @@ public:
     int verticalWindowMargin() const;
     void setHorizontalWindowMargin(int value);
     void setVerticalWindowMargin(int value);
-    int windowOpacity() const;
+    qreal windowOpacity() const;
     void setWindowMargin(int value);
-    void setWindowOpacity(int value);
+    void setWindowOpacity(qreal value);
 
     QStringList activeSourceFilters() const { return m_activeSourceFilters; }
     QVariantList activeTraitFilters() const { return m_activeTraitFilters; }
@@ -122,7 +122,7 @@ signals:
     void inAppBrowserChanged();
     void customBrowserWindowChanged();
     void hideBrowserHeaderChanged();
-    void useBrowserTabsChanged();
+    void tabbedBrowsingChanged();
     void browserAppearanceChanged();
     void activeSourceFiltersChanged();
     void activeTraitFiltersChanged();

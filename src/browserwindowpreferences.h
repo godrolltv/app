@@ -30,9 +30,9 @@ inline bool browserHeaderHidden() {
 }
 
 inline bool browserTabsEnabled() {
-    return LauncherSettings().value("useBrowserTabs", false).toBool();
+    return LauncherSettings().value("tabbedBrowsing", true).toBool();
 }
 
-inline int browserWindowOpacity() {
-    return qBound(30, LauncherSettings().value("browserWindowOpacity", 100).toInt(), 100);
+inline qreal browserWindowOpacity() {
+    return qBound(30.0, LauncherSettings().value("browserWindowOpacity", 100.0).toDouble(), 100.0);
 }

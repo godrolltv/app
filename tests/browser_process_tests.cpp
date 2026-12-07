@@ -134,8 +134,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ticks >= 10, 1000);
         QVERIFY(!browser.isReady());
         QTRY_VERIFY_WITH_TIMEOUT(browser.isReady(), 15000);
-        QTRY_COMPARE(state["weaponsUrl"].toString(), QString("about:blank"));
-        QCOMPARE(state["inventoryUrl"].toString(), QString("about:blank"));
+        QTRY_VERIFY(state.contains("weaponsUrl"));
+        // Tabbed browsing warms only its shared window; separate windows stay uninitialized.
+        QCOMPARE(state["weaponsUrl"].toString(), QString());
+        QCOMPARE(state["inventoryUrl"].toString(), QString());
         QVERIFY(!state["weaponsVisible"].toBool());
         QVERIFY(!state["inventoryVisible"].toBool());
         QCOMPARE(ready.count(), 1);

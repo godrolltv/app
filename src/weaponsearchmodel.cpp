@@ -1700,15 +1700,15 @@ void WeaponSearchModel::setHideBrowserHeader(bool enabled)
     settings.sync();
     emit hideBrowserHeaderChanged();
 }
-int WeaponSearchModel::windowOpacity() const { return browserWindowOpacity(); }
+qreal WeaponSearchModel::windowOpacity() const { return browserWindowOpacity(); }
 
-bool WeaponSearchModel::useBrowserTabs() const { return browserTabsEnabled(); }
-void WeaponSearchModel::setUseBrowserTabs(bool enabled) {
-    if (useBrowserTabs() == enabled) return;
+bool WeaponSearchModel::tabbedBrowsing() const { return browserTabsEnabled(); }
+void WeaponSearchModel::setTabbedBrowsing(bool enabled) {
+    if (tabbedBrowsing() == enabled) return;
     LauncherSettings settings;
-    settings.setValue("useBrowserTabs", enabled);
+    settings.setValue("tabbedBrowsing", enabled);
     settings.sync();
-    emit useBrowserTabsChanged();
+    emit tabbedBrowsingChanged();
 }
 
 void WeaponSearchModel::setWindowMargin(int value)
@@ -1721,9 +1721,10 @@ void WeaponSearchModel::setWindowMargin(int value)
     emit browserAppearanceChanged();
 }
 
-void WeaponSearchModel::setWindowOpacity(int value)
+void WeaponSearchModel::setWindowOpacity(qreal value)
 {
-    value = qBound(30, value, 100);
+    if (!qIsFinite(value)) return;
+    value = qRound(qBound(30.0, value, 100.0) * 10.0) / 10.0;
     if (windowOpacity() == value) return;
     LauncherSettings settings;
     settings.setValue("browserWindowOpacity", value);

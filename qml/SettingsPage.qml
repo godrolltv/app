@@ -119,7 +119,9 @@ Item {
         property alias from: control.from
         property alias to: control.to
         property alias value: control.value
-        signal edited(int value)
+        property alias stepSize: control.stepSize
+        property int decimals: 0
+        signal edited(real value)
         Layout.fillWidth: true
         Layout.leftMargin: 12
         Layout.rightMargin: 12
@@ -159,7 +161,7 @@ Item {
             hoverEnabled: true
             Accessible.name: appearanceOption.label
             Accessible.description: appearanceOption.description
-            onMoved: appearanceOption.edited(Math.round(value))
+            onMoved: appearanceOption.edited(Number(value.toFixed(appearanceOption.decimals)))
             background: Rectangle {
                 x: control.leftPadding
                 y: control.topPadding + (control.availableHeight - height) / 2
@@ -193,7 +195,7 @@ Item {
                 anchors.horizontalCenter: control.handle.horizontalCenter
                 anchors.top: control.handle.bottom
                 anchors.topMargin: 6
-                text: Math.round(control.value) + appearanceOption.suffix
+                text: Number(control.value.toFixed(appearanceOption.decimals)) + appearanceOption.suffix
                 color: settingsWindow.secondaryColor
                 font.family: settingsWindow.mainFont
                 font.pixelSize: 13
@@ -303,12 +305,12 @@ Item {
                     onToggled: searchModel.hideBrowserHeader = checked
                 }
                 SettingSwitch {
-                    objectName: "useBrowserTabsSwitch"
+                    objectName: "tabbedBrowsingSwitch"
                     visible: settingsWindow.browser && searchModel.inAppBrowser
-                    text: "Use Tabs"
-                        description: "Open each weapon in a new tab. Keep My Inventory first and switch tabs with Ctrl+1–0."
-                    checked: searchModel.useBrowserTabs
-                    onToggled: searchModel.useBrowserTabs = checked
+                    text: "Tabbed Browsing"
+                    description: "Open weapons and My Inventory in tabs."
+                    checked: searchModel.tabbedBrowsing
+                    onToggled: searchModel.tabbedBrowsing = checked
                 }
                 ColumnLayout {
                     visible: settingsWindow.browser && searchModel.inAppBrowser && searchModel.customBrowserWindow
@@ -399,6 +401,8 @@ Item {
                         label: "Window opacity"
                         description: "Adjust how much of the desktop shows through the browser window."
                         suffix: "%"
+                        stepSize: 0.1
+                        decimals: 1
                         from: 30; to: 100
                         value: searchModel.browserWindowOpacity
                         onEdited: function(value) { searchModel.browserWindowOpacity = value }

@@ -473,7 +473,7 @@ int main(int argc, char *argv[])
                      &browserProcess, &BrowserProcessController::refreshWindowStyle);
     QObject::connect(&searchModel, &WeaponSearchModel::hideBrowserHeaderChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowStyle);
-    QObject::connect(&searchModel, &WeaponSearchModel::useBrowserTabsChanged,
+    QObject::connect(&searchModel, &WeaponSearchModel::tabbedBrowsingChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowStyle);
     QObject::connect(&searchModel, &WeaponSearchModel::browserAppearanceChanged,
                      &browserProcess, &BrowserProcessController::refreshWindowAppearance);

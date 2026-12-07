@@ -133,15 +133,15 @@ private slots:
 
     void browserTabsPreferencePersists() {
         WeaponSearchModel model;
-        QVERIFY(!model.useBrowserTabs());
-        QSignalSpy changed(&model, &WeaponSearchModel::useBrowserTabsChanged);
-        model.setUseBrowserTabs(true);
+        QVERIFY(model.tabbedBrowsing());
+        QSignalSpy changed(&model, &WeaponSearchModel::tabbedBrowsingChanged);
+        model.setTabbedBrowsing(false);
         QCOMPARE(changed.count(), 1);
-        QVERIFY(WeaponSearchModel().useBrowserTabs());
-        model.setUseBrowserTabs(true);
+        QVERIFY(!WeaponSearchModel().tabbedBrowsing());
+        model.setTabbedBrowsing(false);
         QCOMPARE(changed.count(), 1);
-        model.setUseBrowserTabs(false);
-        QVERIFY(!WeaponSearchModel().useBrowserTabs());
+        model.setTabbedBrowsing(true);
+        QVERIFY(WeaponSearchModel().tabbedBrowsing());
     }
 
     void preferencesDefaultOnAndPersistIndependently() {
@@ -192,11 +192,11 @@ private slots:
         QCOMPARE(first.windowMargin(), 16);
         QCOMPARE(first.windowOpacity(), 100);
         first.setWindowMargin(32);
-        first.setWindowOpacity(75);
+        first.setWindowOpacity(75.1);
         WeaponSearchModel second;
         QVERIFY(second.hideBrowserHeader());
         QCOMPARE(second.windowMargin(), 32);
-        QCOMPARE(second.windowOpacity(), 75);
+        QCOMPARE(second.windowOpacity(), 75.1);
         second.setWindowMargin(999);
         second.setWindowOpacity(-1);
         QCOMPARE(second.windowMargin(), 999);
