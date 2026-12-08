@@ -77,10 +77,14 @@ private slots:
         QCOMPARE(second.windowOpacity(), 100);
     }
 
-    void godrollShortcutBuildsActionUrlAndPersistsOptOut() {
-        // Catches Shift+Enter silently opening a normal weapon and an opt-out
-        // being forgotten when the launcher restarts.
+    void automaticGodrollDefaultsOffAndPreservesManualOverride() {
+        // Catches upgrades opting users in, lost saved preferences, and Shift
+        // failing to load Godroll when automatic loading is disabled.
+        LauncherSettings settings;
+        settings.setValue("shiftEnterGodroll", true);
+        settings.sync();
         WeaponSearchModel model;
+        QVERIFY(!model.automaticallyLoadGodroll());
         model.setShowLatestSeason(false);
         model.setWeapons(QJsonArray{QJsonObject{{"hash", "123456"}, {"name", "Test Weapon"}}});
         QUrl opened;
@@ -90,14 +94,25 @@ private slots:
         QCOMPARE(QUrlQuery(opened).queryItemValue("source"), QString("app"));
         model.openWeapon(0, false);
         QCOMPARE(opened.path(), QString("/123456"));
-        model.setShiftEnterGodroll(false);
+        model.setAutomaticallyLoadGodroll(true);
+        model.openWeapon(0, false);
+        QCOMPARE(opened.path(), QString("/123456/godroll"));
+        model.openWeapon(0, false, true);
+        QCOMPARE(opened.path(), QString("/123456/godroll"));
         WeaponSearchModel restored;
-        QVERIFY(!restored.shiftEnterGodroll());
+        QVERIFY(restored.automaticallyLoadGodroll());
         restored.setShowLatestSeason(false);
         restored.setWeapons(QJsonArray{QJsonObject{{"hash", "123456"}, {"name", "Test Weapon"}}});
         restored.setAppWindowOpener([&opened](const QUrl &url) { opened = url; return true; });
-        restored.openWeapon(0, false, true);
+        restored.openWeapon(0, false);
+        QCOMPARE(opened.path(), QString("/123456/godroll"));
+        restored.setAutomaticallyLoadGodroll(false);
+        WeaponSearchModel disabled;
+        QVERIFY(!disabled.automaticallyLoadGodroll());
+        restored.openWeapon(0, false);
         QCOMPARE(opened.path(), QString("/123456"));
+        restored.openWeapon(0, false, true);
+        QCOMPARE(opened.path(), QString("/123456/godroll"));
     }
 
     void browserMarginLockPersistsAndLinksBothDirections() {

@@ -18,7 +18,8 @@ WeaponSearchModel::WeaponSearchModel(QObject *parent)
     LauncherSettings settings;
     m_autoShowLatestSeason = settings.value("autoShowLatestSeason", true).toBool();
     m_openInPWA = settings.value("openInPWA", true).toBool();
-    m_shiftEnterGodroll = settings.value("shiftEnterGodroll", true).toBool();
+    // The old shortcut preference must not opt users into automatic loading.
+    m_automaticallyLoadGodroll = settings.value("automaticallyLoadGodroll", false).toBool();
     m_inAppBrowser = settings.value("inAppBrowser", true).toBool();
     m_customBrowserWindow = customBrowserWindowEnabled();
 }
@@ -1568,7 +1569,7 @@ void WeaponSearchModel::openWeapon(int index, bool forceBrowser, bool requestGod
     QString hash = weapon["hash"].toVariant().toString();
     
     QUrl weaponUrl(QString("https://godroll.tv/%1").arg(hash));
-    if (requestGodroll && m_shiftEnterGodroll)
+    if (requestGodroll || m_automaticallyLoadGodroll)
         weaponUrl.setPath(weaponUrl.path() + QStringLiteral("/godroll"));
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("source"), QStringLiteral("app"));
@@ -1594,13 +1595,13 @@ void WeaponSearchModel::openPage(const QUrl &url, bool forceBrowser)
     QDesktopServices::openUrl(url);
 }
 
-void WeaponSearchModel::setShiftEnterGodroll(bool enabled)
+void WeaponSearchModel::setAutomaticallyLoadGodroll(bool enabled)
 {
-    if (m_shiftEnterGodroll == enabled) return;
-    m_shiftEnterGodroll = enabled;
+    if (m_automaticallyLoadGodroll == enabled) return;
+    m_automaticallyLoadGodroll = enabled;
     LauncherSettings settings;
-    settings.setValue("shiftEnterGodroll", enabled);
-    emit shiftEnterGodrollChanged();
+    settings.setValue("automaticallyLoadGodroll", enabled);
+    emit automaticallyLoadGodrollChanged();
 }
 
 void WeaponSearchModel::clearSearch()

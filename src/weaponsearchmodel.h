@@ -18,7 +18,7 @@ class WeaponSearchModel : public QAbstractListModel
     Q_PROPERTY(bool showLatestSeason READ showLatestSeason WRITE setShowLatestSeason NOTIFY showLatestSeasonChanged)
     Q_PROPERTY(bool autoShowLatestSeason READ autoShowLatestSeason WRITE setAutoShowLatestSeason NOTIFY autoShowLatestSeasonChanged)
     Q_PROPERTY(bool openInPWA READ openInPWA WRITE setOpenInPWA NOTIFY openInPWAChanged)
-    Q_PROPERTY(bool shiftEnterGodroll READ shiftEnterGodroll WRITE setShiftEnterGodroll NOTIFY shiftEnterGodrollChanged)
+    Q_PROPERTY(bool automaticallyLoadGodroll READ automaticallyLoadGodroll WRITE setAutomaticallyLoadGodroll NOTIFY automaticallyLoadGodrollChanged)
     Q_PROPERTY(bool inAppBrowser READ inAppBrowser WRITE setInAppBrowser NOTIFY inAppBrowserChanged)
     Q_PROPERTY(bool customBrowserWindowAvailable READ customWindowAvailable CONSTANT)
     Q_PROPERTY(bool customBrowserWindow READ customBrowserWindow WRITE setCustomBrowserWindow NOTIFY customBrowserWindowChanged)
@@ -80,8 +80,8 @@ public:
     void setAutoShowLatestSeason(bool autoShow);
 
     bool openInPWA() const { return m_openInPWA; }
-    bool shiftEnterGodroll() const { return m_shiftEnterGodroll; }
-    void setShiftEnterGodroll(bool enabled);
+    bool automaticallyLoadGodroll() const { return m_automaticallyLoadGodroll; }
+    void setAutomaticallyLoadGodroll(bool enabled);
     void setOpenInPWA(bool open);
     bool inAppBrowser() const { return m_inAppBrowser; }
     void setInAppBrowser(bool enabled);
@@ -122,7 +122,7 @@ signals:
     void showLatestSeasonChanged();
     void autoShowLatestSeasonChanged();
     void openInPWAChanged();
-    void shiftEnterGodrollChanged();
+    void automaticallyLoadGodrollChanged();
     void inAppBrowserChanged();
     void customBrowserWindowChanged();
     void hideBrowserHeaderChanged();
@@ -161,7 +161,7 @@ private:
     bool m_showLatestSeason = false;
     bool m_autoShowLatestSeason = true;
     bool m_openInPWA = true;      // External Chrome app-mode preference.
-    bool m_shiftEnterGodroll = true;
+    bool m_automaticallyLoadGodroll = false;
     bool m_inAppBrowser = true;
     bool m_customBrowserWindow = true;
     QStringList m_activeSourceFilters;  // Currently active source filter display names
