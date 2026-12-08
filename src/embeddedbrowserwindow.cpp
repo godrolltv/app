@@ -716,7 +716,7 @@ public:
         const QPointer<BrowserView> target = m_tabs[index];
         auto *menu = new QMenu(this);
         for (auto action : {QWebEnginePage::Back, QWebEnginePage::Forward,
-                            QWebEnginePage::Reload, QWebEnginePage::Stop})
+                            QWebEnginePage::Stop, QWebEnginePage::Reload})
             menu->addAction(target->page()->action(action));
         configureBrowserContextMenu(menu, [target]() { return target ? target->url() : QUrl(); },
                                     m_navigationPolicy.openExternal, target->page());
@@ -728,7 +728,7 @@ public:
             if (target) closeTab(m_tabs.indexOf(target));
         });
         const auto addBulkClose = [this, menu, target](const QString &text, const QString &name, bool rightOnly) {
-            auto *action = menu->addAction(browserMenuIcon("x"), text);
+            auto *action = menu->addAction(text);
             action->setObjectName(name);
             const int targetIndex = m_tabs.indexOf(target);
             bool available = false;

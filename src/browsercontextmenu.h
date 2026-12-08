@@ -45,7 +45,7 @@ inline void prepareBrowserMenuActions(QMenu *menu, QWebEnginePage *page) {
     }
     const std::pair<QWebEnginePage::WebAction, const char *> icons[] = {
         {QWebEnginePage::Back, "arrow-left"}, {QWebEnginePage::Forward, "arrow-right"},
-        {QWebEnginePage::Reload, "rotate-cw"}, {QWebEnginePage::Stop, "x"},
+        {QWebEnginePage::Reload, "rotate-cw"}, {QWebEnginePage::Stop, "square"},
         {QWebEnginePage::Cut, "scissors"}, {QWebEnginePage::Copy, "copy"},
         {QWebEnginePage::Paste, "clipboard-paste"}, {QWebEnginePage::PasteAndMatchStyle, "clipboard-paste"},
         {QWebEnginePage::Undo, "undo-2"}, {QWebEnginePage::Redo, "redo-2"},
@@ -67,6 +67,12 @@ inline void prepareBrowserMenuActions(QMenu *menu, QWebEnginePage *page) {
         auto *action = page->action(type);
         action->setIcon(browserMenuIcon(QString::fromLatin1(name)));
         action->setIconVisibleInMenu(true);
+    }
+    auto *stop = page->action(QWebEnginePage::Stop);
+    auto *reload = page->action(QWebEnginePage::Reload);
+    if (menu->actions().contains(stop) && menu->actions().contains(reload)) {
+        menu->removeAction(stop);
+        menu->insertAction(reload, stop);
     }
     menu->setSeparatorsCollapsible(true);
 }
