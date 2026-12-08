@@ -18,6 +18,7 @@ WeaponSearchModel::WeaponSearchModel(QObject *parent)
     LauncherSettings settings;
     m_autoShowLatestSeason = settings.value("autoShowLatestSeason", true).toBool();
     m_openInPWA = settings.value("openInPWA", true).toBool();
+    m_shiftEnterGodroll = settings.value("shiftEnterGodroll", true).toBool();
     m_inAppBrowser = settings.value("inAppBrowser", true).toBool();
     m_customBrowserWindow = customBrowserWindowEnabled();
 }
@@ -1558,7 +1559,7 @@ int WeaponSearchModel::fuzzyScore(const QString &text, const QString &query) con
     return static_cast<int>(fuseScore * 1000);
 }
 
-void WeaponSearchModel::openWeapon(int index, bool forceBrowser)
+void WeaponSearchModel::openWeapon(int index, bool forceBrowser, bool requestGodroll)
 {
     if (index < 0 || index >= m_filteredWeapons.size())
         return;
@@ -1567,6 +1568,8 @@ void WeaponSearchModel::openWeapon(int index, bool forceBrowser)
     QString hash = weapon["hash"].toVariant().toString();
     
     QUrl weaponUrl(QString("https://godroll.tv/%1").arg(hash));
+    if (requestGodroll && m_shiftEnterGodroll)
+        weaponUrl.setPath(weaponUrl.path() + QStringLiteral("/godroll"));
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("source"), QStringLiteral("app"));
     weaponUrl.setQuery(query);
@@ -1589,6 +1592,15 @@ void WeaponSearchModel::openPage(const QUrl &url, bool forceBrowser)
     }
     // Ctrl and failed/unsupported app windows always use the system browser.
     QDesktopServices::openUrl(url);
+}
+
+void WeaponSearchModel::setShiftEnterGodroll(bool enabled)
+{
+    if (m_shiftEnterGodroll == enabled) return;
+    m_shiftEnterGodroll = enabled;
+    LauncherSettings settings;
+    settings.setValue("shiftEnterGodroll", enabled);
+    emit shiftEnterGodrollChanged();
 }
 
 void WeaponSearchModel::clearSearch()

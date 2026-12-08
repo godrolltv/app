@@ -262,7 +262,7 @@ void BrowserProcessController::receive() {
                 return;
             }
             m_authenticated = true;
-            send({{"action", "prepare"}});
+            send({{"action", "prepare"}, {"launcherPid", QCoreApplication::applicationPid()}});
         } else if (message["event"] == "ready") {
             m_timeout.stop();
             m_ready = true;
@@ -371,6 +371,7 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                             {"weaponsVisible", weapons->isVisible()}, {"weaponsForeground", weapons->isForeground()}});
             if (action == "shutdown") { app.quit(); return; }
             if (action == "prepare" && !preparing) {
+                app.setProperty("browserLauncherPid", command.value("launcherPid").toInteger());
                 preparing = true;
                 auto initialize = [&]() {
 #ifdef GODROLL_TEST_SETTINGS

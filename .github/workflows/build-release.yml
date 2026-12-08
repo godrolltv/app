@@ -184,8 +184,7 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Renamed Use Tabs to Tabbed Browsing and enabled it by default
-          - Updated window opacity controls with 0.1% increments
+          - Added Shift+Enter to open a weapon's Community Godroll, with a toggle in General settings (sign-in required)
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -211,9 +210,9 @@ jobs:
           ### Launcher & Window
           - My Inventory is available from the tray menu and an optional global shortcut
           - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
-          - Tabbed Browsing opens weapons and My Inventory in draggable tabs with keyboard shortcuts
+          - Tabbed Browsing (formerly Use Tabs) is enabled by default and opens weapons and My Inventory in draggable tabs with keyboard shortcuts
           - Optional Custom Window mode is available for Godroll.tv Browser
-          - Browser margins and opacity are adjustable, with an option to hide the title bar
+          - Browser margins and opacity are adjustable, with 0.1% opacity increments and an option to hide the title bar
           - Settings includes preferences, a dedicated Browser tab, and configurable keyboard shortcuts
           - Anti-Champion icons show whether a weapon counters Barrier, Overload, or Unstoppable Champions
           - Accelerated Assault icons appear in weapon results

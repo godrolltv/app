@@ -6,6 +6,7 @@
 #include "browserresize.h"
 #include "browserwindowpreferences.h"
 #include "browsercontextmenu.h"
+#include "browservisibilityoverlay.h"
 #include "focustrace.h"
 #include <QContextMenuEvent>
 
@@ -309,7 +310,7 @@ public:
           m_tabMode(tabs), m_profile(profile), m_navigationPolicy(std::move(policy))
     {
         if (m_frameless) setWindowFlag(Qt::FramelessWindowHint);
-        if (m_customWindow && m_tabMode) setAttribute(Qt::WA_TranslucentBackground);
+        if (m_customWindow) setAttribute(Qt::WA_TranslucentBackground);
         setMinimumSize(500, 500);
         setObjectName(name);
         setWindowTitle(title);
@@ -377,6 +378,9 @@ public:
             row->setContentsMargins(0, 0, 0, 0);
             row->setSpacing(0);
             m_tabBar = new BrowserTabs(strip);
+            m_tabBar->contextMenuRequested = [this](int index, const QPoint &position) {
+                showTabContextMenu(index, position);
+            };
             m_tabBar->surfaceChanged = [this]() { updateWindowShape(); };
             row->addWidget(m_tabBar, 1);
             row->addSpacing(16); // Never let the final tab touch Close all.
@@ -428,6 +432,7 @@ public:
         }
         contentLayout->addWidget(m_stack, 1);
         setCentralWidget(container);
+        container->installEventFilter(this);
         refreshTabBackground();
         if (m_headerHidden && !m_tabMode) m_headerlessClose = createBrowserCloseButton(this);
         auto *escapePoll = new QTimer(this);
@@ -612,6 +617,8 @@ public:
     }
 
     ~BrowserWindow() override {
+        clearVisibilityOverlay();
+        flushVisibilityTrace("window.destroyed");
         saveRestoredGeometry();
     }
 
@@ -628,6 +635,13 @@ public:
     void activateTabIndex(int index) { if (m_tabBar) m_tabBar->setCurrentIndex(index); }
 
     void openTab(const QUrl &url, bool inventory) {
+        // A new open request must not inherit tabs explicitly closed during
+        // the preceding exit, or be deleted by that exit's delayed cleanup.
+        if (m_discardTabsAfterHide) {
+            m_visibility.stop();
+            m_targetVisible = false;
+            finishVisibility();
+        }
         if (!m_tabMode) { navigate(url); return; }
         const QString weaponIdentity = inventory ? QString() : browserWeaponIdentity(url);
         if (!weaponIdentity.isEmpty()) {
@@ -636,7 +650,10 @@ public:
                     m_tabs[i]->property("weaponIdentity").toString() == weaponIdentity) {
                     m_tabBar->setCurrentIndex(i);
                     selectTab(i);
-                    return; // Keep the existing roll, page state and in-flight load.
+                    // An explicit action route must not be swallowed by hash
+                    // deduplication. Ordinary opens still preserve the roll.
+                    if (url.path().endsWith("/godroll")) navigate(url);
+                    return; // Ordinary opens keep the roll, state and in-flight load.
                 }
             }
         }
@@ -694,8 +711,56 @@ public:
         syncActiveTab();
         if (hasNativeFocus()) focusPage();
     }
+    void showTabContextMenu(int index, const QPoint &position) {
+        if (index < 0 || index >= m_tabs.size()) return;
+        const QPointer<BrowserView> target = m_tabs[index];
+        auto *menu = new QMenu(this);
+        for (auto action : {QWebEnginePage::Back, QWebEnginePage::Forward,
+                            QWebEnginePage::Reload, QWebEnginePage::Stop})
+            menu->addAction(target->page()->action(action));
+        configureBrowserContextMenu(menu, [target]() { return target ? target->url() : QUrl(); },
+                                    m_navigationPolicy.openExternal, target->page());
+        menu->setObjectName("browserTabContextMenu");
+        menu->addSeparator();
+        auto *close = menu->addAction(browserMenuIcon("x"), "Close Tab");
+        close->setObjectName("closeContextTab");
+        connect(close, &QAction::triggered, menu, [this, target]() {
+            if (target) closeTab(m_tabs.indexOf(target));
+        });
+        const auto addBulkClose = [this, menu, target](const QString &text, const QString &name, bool rightOnly) {
+            auto *action = menu->addAction(browserMenuIcon("x"), text);
+            action->setObjectName(name);
+            const int targetIndex = m_tabs.indexOf(target);
+            bool available = false;
+            for (int i = 0; i < m_tabs.size(); ++i)
+                if (m_tabs[i] != target && !m_tabs[i]->property("inventoryTab").toBool() &&
+                    (!rightOnly || i > targetIndex)) available = true;
+            action->setEnabled(available);
+            connect(action, &QAction::triggered, menu, [this, target, rightOnly]() {
+                if (!target) return;
+                const int targetIndex = m_tabs.indexOf(target);
+                if (targetIndex < 0) return;
+                // Resolve the target by view identity, not a captured tab index:
+                // tabs can be reordered or removed while a menu is open.
+                for (int i = int(m_tabs.size()) - 1; i >= 0; --i)
+                    if (m_tabs[i] != target && !m_tabs[i]->property("inventoryTab").toBool() &&
+                        (!rightOnly || i > targetIndex)) closeTab(i);
+            });
+        };
+        addBulkClose("Close Other Tabs", "closeOtherContextTabs", false);
+        addBulkClose("Close Tabs to the Right", "closeRightContextTabs", true);
+        connect(target, &QObject::destroyed, menu, &QMenu::close);
+        connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+        menu->popup(position);
+    }
+
     void closeTab(int index) {
         if (index < 0 || index >= m_tabs.size()) return;
+        if (m_discardTabsAfterHide) return;
+        if (m_tabs.size() == 1 && isVisible()) {
+            closeAllTabs();
+            return;
+        }
         auto *removed = m_tabs[index];
         const bool active = removed == m_view;
         {
@@ -723,6 +788,22 @@ public:
         } else selectTab(m_tabBar->currentIndex());
     }
     void closeAllTabs() {
+        if (m_discardTabsAfterHide) return;
+        if (!m_tabs.isEmpty() && isVisible()) {
+            // Capture and animate the intact page and tab strip. Destruction
+            // only happens once the native browser window is hidden.
+            m_discardTabsAfterHide = true;
+            setProperty("launcherPreviewDismissed", true);
+            hideFromController();
+            return;
+        }
+        while (!m_tabs.isEmpty()) closeTab(int(m_tabs.size()) - 1);
+    }
+
+    void discardClosedTabsAfterHide() {
+        if (!m_discardTabsAfterHide || isVisible()) return;
+        m_discardTabsAfterHide = false;
+        recordVisibilityTrace("tabs.discard-after-hide");
         while (!m_tabs.isEmpty()) closeTab(int(m_tabs.size()) - 1);
     }
 
@@ -916,10 +997,13 @@ public:
     }
 
     void settleForRecreation() {
+        m_visibility.stop();
+        finishVisibility();
         finishMaximizeTransition();
     }
 
     void refreshAppearance() {
+        if (m_visibilityOverlay) cancelVisibilityForUser();
         finishMaximizeTransition();
         const bool maximized = isBrowserMaximized();
         const int previousMargin = m_windowMargin;
@@ -954,13 +1038,22 @@ public:
 
     void reveal()
     {
+        if (m_discardTabsAfterHide) {
+            m_visibility.stop();
+            m_targetVisible = false;
+            finishVisibility();
+        }
+        beginVisibilityTrace("reveal");
         if (m_targetVisible && isVisible() && !isMinimized()) {
             finishMaximizeTransition();
-            setWindowOpacity(m_windowOpacity);
+            if (m_visibility.state() != QAbstractAnimation::Running && !m_visibilityAwaitingFrame)
+                setWindowOpacity(m_windowOpacity);
             constrainRestoredWindow();
+            if (m_visibility.state() != QAbstractAnimation::Running && !m_visibilityAwaitingFrame)
+                flushVisibilityTrace("reveal.already-visible");
             return; // Raising an existing window must preserve the user's size.
         }
-        const bool reversing = m_visibility.state() == QAbstractAnimation::Running;
+        const bool reversing = m_visibility.state() == QAbstractAnimation::Running || m_visibilityAwaitingFrame;
         m_visibility.stop();
         if (!reversing) m_progress = 0;
         m_targetVisible = true;
@@ -982,15 +1075,45 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == centralWidget() && event->type() == QEvent::Paint && m_restoringLiveContent) {
+            recordVisibilityTrace("live-content.paint");
+            const QPointer<BrowserVisibilityOverlay> overlay = m_visibilityOverlay;
+            const quint64 generation = m_liveContentGeneration;
+            // The filter runs before paint delivery. Defer removal until the
+            // event and backing-store update have returned to the event loop.
+            QTimer::singleShot(0, this, [this, overlay, generation]() {
+                if (!overlay || overlay != m_visibilityOverlay || !m_restoringLiveContent ||
+                    generation != m_liveContentGeneration) return;
+                recordVisibilityTrace("live-content.ready");
+                clearVisibilityOverlay();
+                updateResizeHandles();
+                flushVisibilityTrace("animation.finished");
+            });
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::WindowActivate) recordVisibilityTrace("owner.activate");
+        if (event->type() == QEvent::WindowDeactivate) recordVisibilityTrace("owner.deactivate");
+        return QMainWindow::event(event);
+    }
+
     void hideEvent(QHideEvent *event) override {
+        recordVisibilityTrace("owner.hide-event");
         ++m_escapeGeneration;
         QMainWindow::hideEvent(event);
+        if (!m_applyingVisibility) cancelVisibilityForUser();
         // Also clean up if the OS hides the owner instead of using closeEvent.
         if (!m_applyingMaximize) finishMaximizeTransition();
     }
     void resizeEvent(QResizeEvent *event) override
     {
+        recordVisibilityTrace("owner.resize-event");
         QMainWindow::resizeEvent(event);
+        if (m_visibilityOverlay && m_visibilityOverlay->size() != size())
+            cancelVisibilityForUser();
         traceWindowState("resize-event");
         rememberRestoredGeometry();
         updateWindowShape();
@@ -999,7 +1122,10 @@ protected:
 
     void moveEvent(QMoveEvent *event) override
     {
+        recordVisibilityTrace("owner.move-event");
         QMainWindow::moveEvent(event);
+        if (m_visibilityOverlay && m_visibilityOverlay->pos() != QPoint())
+            cancelVisibilityForUser();
         traceWindowState("move-event");
         rememberRestoredGeometry();
     }
@@ -1011,6 +1137,9 @@ protected:
             ++m_escapeGeneration;
             setProperty("browserEscapeSafe", false);
             m_view->page()->runJavaScript("window.__godrollLauncherEscape?.consumeCloseRequest?.()");
+            // Activation changes arrive before the new foreground window is
+            // settled. Recheck rather than hiding on the transient notification.
+            QTimer::singleShot(40, this, [this]() { hideAfterExternalFocusLoss(); });
         }
         if (event->type() == QEvent::WindowStateChange) {
             const auto oldState = static_cast<QWindowStateChangeEvent *>(event)->oldState();
@@ -1049,6 +1178,7 @@ protected:
 
     void showEvent(QShowEvent *event) override
     {
+        recordVisibilityTrace("owner.show-event");
         QMainWindow::showEvent(event);
         updateWindowShape();
         updateResizeHandles();
@@ -1162,6 +1292,7 @@ protected:
 
     void closeEvent(QCloseEvent *event) override
     {
+        beginVisibilityTrace("close");
         if (!m_controllerClosing) setProperty("launcherPreviewDismissed", true);
         writeFocusTrace("browser.close", {{"window", objectName()}, {"visible", isVisible()},
                          {"targetVisible", m_targetVisible}, {"nativeFocus", hasNativeFocus()}});
@@ -1176,8 +1307,13 @@ protected:
                 popup->close();
         }
         event->ignore();
-        if (!m_targetVisible) return;
-        const bool reversing = m_visibility.state() == QAbstractAnimation::Running;
+        if (!m_targetVisible) {
+            recordVisibilityTrace("close.already-closing");
+            if (m_visibility.state() != QAbstractAnimation::Running && !m_visibilityAwaitingFrame)
+                flushVisibilityTrace("close.already-hidden");
+            return;
+        }
+        const bool reversing = m_visibility.state() == QAbstractAnimation::Running || m_visibilityAwaitingFrame;
         m_visibility.stop();
         if (!reversing) m_progress = 1;
         m_targetVisible = false;
@@ -1186,6 +1322,106 @@ protected:
     }
 
 private:
+    void hideAfterExternalFocusLoss() {
+        if (windowType() != Qt::Tool || !m_targetVisible || !isVisible() || isMinimized() ||
+            hasNativeFocus() || m_applyingVisibility || m_applyingMaximize ||
+            QApplication::activePopupWidget() || QApplication::activeModalWidget()) return;
+#ifdef Q_OS_WIN
+        const HWND foreground = GetForegroundWindow();
+        if (!foreground) return;
+        DWORD foregroundPid = 0;
+        GetWindowThreadProcessId(foreground, &foregroundPid);
+        // Preserve menus, OAuth dialogs, other browser windows, and the
+        // launcher's weapon-selection/preview workflow.
+        if (!foregroundPid || foregroundPid == DWORD(QCoreApplication::applicationPid()) ||
+            foregroundPid == qApp->property("browserLauncherPid").toULongLong()) return;
+#else
+        if (QGuiApplication::applicationState() == Qt::ApplicationActive) return;
+#endif
+        beginVisibilityTrace("focus-loss.external");
+        // External focus loss is immediate, but must settle the visibility
+        // state machine as well as the native window. A later reveal starts
+        // from zero instead of reversing an unfinished visible transition.
+        m_visibility.stop();
+        m_targetVisible = false;
+        m_progress = 0;
+        setWindowOpacity(0);
+        recordVisibilityTrace("focus-loss.instant-hide");
+        finishVisibility();
+    }
+
+    void beginVisibilityTrace(const char *request) {
+        if (!m_visibilityTraceClock.isValid()) m_visibilityTraceClock.start();
+        recordVisibilityTrace(request);
+    }
+
+    void recordVisibilityTrace(const char *event) {
+        if (!m_visibilityTraceClock.isValid() || m_visibilityTrace.size() >= 256) return;
+        QJsonObject frame{{"event", event}, {"elapsedUs", double(m_visibilityTraceClock.nsecsElapsed() / 1000)},
+            {"progress", m_progress}, {"targetVisible", m_targetVisible},
+            {"ownerVisible", isVisible()}, {"ownerOpacity", windowOpacity()},
+            {"preferredOpacity", m_windowOpacity}, {"applyingVisibility", m_applyingVisibility},
+            {"animationState", int(m_visibility.state())}, {"windowState", int(windowState())},
+            {"overlayVisible", m_visibilityOverlay && m_visibilityOverlay->isVisible()},
+            {"geometry", QJsonArray{x(), y(), width(), height()}}};
+        const qreal ownerAlpha = isVisible() ? windowOpacity() : 0.0;
+        const qreal overlayAlpha = m_visibilityOverlay && m_visibilityOverlay->isWindow() && m_visibilityOverlay->isVisible()
+            ? m_visibilityOverlay->lastPaintedOpacity() * m_visibilityOverlay->windowOpacity() : 0.0;
+        frame["awaitingFirstFrame"] = m_visibilityAwaitingFrame;
+        frame["overlayIndependentWindow"] = m_visibilityOverlay && m_visibilityOverlay->isWindow();
+        frame["overlayRequestedPaintAlpha"] = m_visibilityOverlay ? m_visibilityOverlay->requestedPaintOpacity() : 0.0;
+        frame["overlayLastPaintedAlpha"] = m_visibilityOverlay ? m_visibilityOverlay->lastPaintedOpacity() : 0.0;
+        frame["overlayWindowOpacity"] = m_visibilityOverlay ? m_visibilityOverlay->windowOpacity() : 0.0;
+        // Estimate for opaque snapshot pixels overlapping the live surface,
+        // not a measurement of DWM's final output or transparent tab corners.
+        frame["opaqueOverlapAlphaEstimate"] = overlayAlpha + ownerAlpha * (1.0 - overlayAlpha);
+        frame["bothSurfacesHaveAlpha"] = ownerAlpha > 0 && overlayAlpha > 0;
+#ifdef Q_OS_WIN
+        const auto nativeAlpha = [](WId id) {
+            QJsonObject result;
+            if (!id) return result;
+            const HWND hwnd = reinterpret_cast<HWND>(id);
+            const LONG_PTR style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+            result["layered"] = bool(style & WS_EX_LAYERED);
+            result["topmost"] = bool(style & WS_EX_TOPMOST);
+            result["noActivate"] = bool(style & WS_EX_NOACTIVATE);
+            COLORREF colorKey = 0;
+            BYTE alpha = 0;
+            DWORD flags = 0;
+            SetLastError(ERROR_SUCCESS);
+            const BOOL valid = GetLayeredWindowAttributes(hwnd, &colorKey, &alpha, &flags);
+            result["attributesReadable"] = bool(valid);
+            if (valid) {
+                result["flags"] = int(flags);
+                result["constantAlphaEnabled"] = bool(flags & LWA_ALPHA);
+                if (flags & LWA_ALPHA) result["constantAlpha"] = double(alpha) / 255.0;
+            } else {
+                // Per-pixel layered surfaces may not expose a constant alpha.
+                // Failure must not be reported as alpha=1.
+                result["error"] = int(GetLastError());
+            }
+            return result;
+        };
+        frame["ownerNativeAlpha"] = nativeAlpha(internalWinId());
+        if (m_visibilityOverlay) frame["overlayNativeAlpha"] = nativeAlpha(m_visibilityOverlay->internalWinId());
+        frame["foregroundHwnd"] = QString::number(quintptr(GetForegroundWindow()), 16);
+        if (internalWinId()) {
+            frame["ownerHwnd"] = QString::number(quintptr(internalWinId()), 16);
+            frame["nativeVisible"] = bool(IsWindowVisible(reinterpret_cast<HWND>(internalWinId())));
+        }
+#endif
+        m_visibilityTrace.append(frame);
+    }
+
+    void flushVisibilityTrace(const char *reason) {
+        if (!m_visibilityTraceClock.isValid()) return;
+        recordVisibilityTrace(reason);
+        writeFocusTrace("browser.visibility.timeline", {{"window", objectName()},
+            {"reason", reason}, {"frames", m_visibilityTrace}});
+        m_visibilityTrace = QJsonArray();
+        m_visibilityTraceClock.invalidate();
+    }
+
     void traceWindowState(const char *event, int oldState = -1) const {
         if (QDateTime::currentMSecsSinceEpoch() > m_traceUntil) return;
         const auto rectJson = [](const QRect &r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
@@ -1384,6 +1620,7 @@ private:
     }
 
     void updateWindowShape() {
+        if (m_visibilityOverlay) { clearMask(); return; }
         if (!m_frameless || (isMaximized() && m_windowMargin == 0 && m_verticalMargin == 0) || isFullScreen()) {
             if (!mask().isEmpty()) clearMask();
             return;
@@ -1429,40 +1666,148 @@ private:
 
     void animateVisibility() {
         if (!motionEnabled()) { finishVisibility(); return; }
+        if (m_restoringLiveContent) {
+            m_restoringLiveContent = false;
+            ++m_liveContentGeneration;
+            centralWidget()->hide();
+        }
+        if (!m_visibilityOverlay && isVisible()) {
+            // QWidget::grab captures the backing store independently of the
+            // native window opacity. Reuse this frame when direction reverses.
+            const QPixmap snapshot = grab();
+            recordVisibilityTrace("snapshot.captured");
+            if (!snapshot.isNull()) {
+                m_visibilityOverlay = new BrowserVisibilityOverlay(this, snapshot);
+                // Live content and snapshot share one native opacity. Hide the
+                // live widgets before painting the snapshot, so alpha cannot
+                // accumulate across two independently composited windows.
+                auto policy = centralWidget()->sizePolicy();
+                policy.setRetainSizeWhenHidden(true);
+                centralWidget()->setSizePolicy(policy);
+                centralWidget()->hide();
+                m_restoreHeaderlessClose = m_headerlessClose && m_headerlessClose->isVisible();
+                if (m_headerlessClose) m_headerlessClose->hide();
+                clearMask();
+                update();
+                m_visibilityOverlay->trace = [this](const char *event) { recordVisibilityTrace(event); };
+                m_visibilityAwaitingFrame = true;
+                const QPointer<BrowserVisibilityOverlay> overlay = m_visibilityOverlay;
+                m_visibilityOverlay->firstFrameReady = [this, overlay]() {
+                    if (!overlay || overlay != m_visibilityOverlay || !m_visibilityAwaitingFrame) return;
+                    m_visibilityAwaitingFrame = false;
+                    recordVisibilityTrace("snapshot.first-frame-ready");
+                    recordVisibilityTrace("snapshot.handoff");
+                    startVisibilityMotion();
+                };
+                m_visibilityOverlay->setProgress(m_progress);
+                m_visibilityOverlay->show();
+                m_visibilityOverlay->raise();
+                // A minimized/unexposed surface may never paint. Settle safely
+                // instead of leaving a pending transition indefinitely.
+                QTimer::singleShot(500, this, [this, overlay]() {
+                    if (!overlay || overlay != m_visibilityOverlay || !m_visibilityAwaitingFrame) return;
+                    recordVisibilityTrace("snapshot.first-frame-timeout");
+                    finishVisibility();
+                });
+            }
+        }
+        if (m_visibilityAwaitingFrame) { updateResizeHandles(); return; }
+        startVisibilityMotion();
+    }
+
+    void startVisibilityMotion() {
         {
             // Reconfiguring a stopped QVariantAnimation also emits valueChanged
             // at its old playhead. Do not let that overwrite our reversal point.
             const QSignalBlocker blocker(&m_visibility);
             m_visibility.setStartValue(m_progress);
             m_visibility.setEndValue(m_targetVisible ? 1.0 : 0.0);
-            m_visibility.setDuration(qMax(1, qRound((m_targetVisible ? 150 : 110) *
+            m_visibility.setDuration(qMax(1, qRound((m_targetVisible ? 250 : 125) *
                                                   (m_targetVisible ? 1 - m_progress : m_progress))));
             m_visibility.setEasingCurve(m_targetVisible ? QEasingCurve::OutCubic : QEasingCurve::InCubic);
         }
         m_visibility.start();
+        recordVisibilityTrace("animation.started");
         updateResizeHandles();
     }
 
     void applyVisibilityFrame() {
         // Visibility shortcuts never resize, move, restore or maximize an
         // existing window. Native geometry changes also relayout Chromium.
+        if (m_visibilityOverlay) {
+            m_visibilityOverlay->setProgress(m_progress);
+        }
         setWindowOpacity(m_progress * m_windowOpacity);
+        recordVisibilityTrace("animation.frame");
     }
 
     void finishVisibility() {
         QScopedValueRollback<bool> guard(m_applyingVisibility, true);
         m_progress = m_targetVisible ? 1 : 0;
-        if (!m_targetVisible) hide();
-        setWindowOpacity(m_windowOpacity);
+        if (!m_targetVisible) {
+            // Finish the snapshot before hiding its native owner. Never restore
+            // the owner's opacity during the close handoff.
+            hide();
+            clearVisibilityOverlay();
+            discardClosedTabsAfterHide();
+        } else {
+            recordVisibilityTrace("owner.restore-opacity-before");
+            setWindowOpacity(m_windowOpacity);
+            recordVisibilityTrace("owner.restore-opacity-after");
+            if (m_visibilityOverlay && isVisible()) {
+                m_restoringLiveContent = true;
+                const quint64 generation = ++m_liveContentGeneration;
+                const QPointer<BrowserVisibilityOverlay> overlay = m_visibilityOverlay;
+                m_visibilityOverlay->setProgress(1.0);
+                m_visibilityOverlay->repaint();
+                centralWidget()->show();
+                m_visibilityOverlay->raise();
+                centralWidget()->update();
+                recordVisibilityTrace("live-content.restore-request");
+                // Do not strand an overlay if the OS stops delivering paints.
+                QTimer::singleShot(500, this, [this, overlay, generation]() {
+                    if (!overlay || overlay != m_visibilityOverlay || !m_restoringLiveContent ||
+                        generation != m_liveContentGeneration) return;
+                    recordVisibilityTrace("live-content.paint-timeout");
+                    clearVisibilityOverlay();
+                    updateResizeHandles();
+                    flushVisibilityTrace("animation.finished");
+                });
+                return;
+            }
+            clearVisibilityOverlay();
+        }
         updateResizeHandles();
+        flushVisibilityTrace("animation.finished");
+    }
+
+    void clearVisibilityOverlay() {
+        m_restoringLiveContent = false;
+        ++m_liveContentGeneration;
+        m_visibilityAwaitingFrame = false;
+        if (!m_visibilityOverlay) return;
+        m_visibilityOverlay->firstFrameReady = {};
+        m_visibilityOverlay->hide();
+        m_visibilityOverlay->trace = {};
+        m_visibilityOverlay->deleteLater();
+        m_visibilityOverlay = nullptr;
+        centralWidget()->show();
+        if (m_headerlessClose && m_restoreHeaderlessClose) m_headerlessClose->show();
+        updateWindowShape();
+        update();
+        if (m_targetVisible && isVisible()) focusPage();
     }
 
     void cancelVisibilityForUser() {
+        recordVisibilityTrace("animation.cancel-request");
         m_visibility.stop();
         m_targetVisible = isVisible();
         m_progress = 1;
         setWindowOpacity(m_windowOpacity);
+        clearVisibilityOverlay();
+        discardClosedTabsAfterHide();
         updateResizeHandles();
+        flushVisibilityTrace("animation.cancelled");
     }
 
     void updateResizeHandles() {
@@ -1480,7 +1825,7 @@ private:
             {0, height() - corner, corner, corner}, {width() - corner, height() - corner, corner, corner}
         };
         const bool enabled = m_frameless && !isBrowserMaximized() && !isFullScreen() &&
-            m_visibility.state() != QAbstractAnimation::Running && !m_maximizePending;
+            m_visibility.state() != QAbstractAnimation::Running && !m_visibilityAwaitingFrame && !m_maximizePending;
         for (int i = 0; i < m_resizeHandles.size(); ++i) {
             m_resizeHandles[i]->setGeometry(areas[i]);
             m_resizeHandles[i]->setVisible(enabled);
@@ -1519,6 +1864,12 @@ private:
         update();
     }
     void paintEvent(QPaintEvent *event) override {
+        if (m_visibilityOverlay) {
+            QPainter painter(this);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(rect(), Qt::transparent);
+            return;
+        }
         if (!m_customWindow || !m_tabMode) {
             QMainWindow::paintEvent(event);
             return;
@@ -1549,6 +1900,14 @@ private:
     qreal m_windowOpacity = m_customWindow ? browserWindowOpacity() / 100.0 : 1.0;
     QList<ResizeHandle *> m_resizeHandles;
     QVariantAnimation m_visibility;
+    bool m_visibilityAwaitingFrame = false;
+    QElapsedTimer m_visibilityTraceClock;
+    QJsonArray m_visibilityTrace;
+    QPointer<BrowserVisibilityOverlay> m_visibilityOverlay;
+    bool m_restoreHeaderlessClose = false;
+    bool m_discardTabsAfterHide = false;
+    bool m_restoringLiveContent = false;
+    quint64 m_liveContentGeneration = 0;
     QVariantAnimation m_maximizeAnimation;
     QTimer m_maximizeDeadline;
     QTimer m_saveGeometryTimer;

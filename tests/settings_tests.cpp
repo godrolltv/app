@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QApplication>
+#include <QUrlQuery>
 #include "launchersettings.h"
 #include "weaponsearchmodel.h"
 #include "browserwindowpreferences.h"
@@ -74,6 +75,29 @@ private slots:
         second.setWindowOpacity(999);
         QCOMPARE(second.windowMargin(), 0);
         QCOMPARE(second.windowOpacity(), 100);
+    }
+
+    void godrollShortcutBuildsActionUrlAndPersistsOptOut() {
+        // Catches Shift+Enter silently opening a normal weapon and an opt-out
+        // being forgotten when the launcher restarts.
+        WeaponSearchModel model;
+        model.setShowLatestSeason(false);
+        model.setWeapons(QJsonArray{QJsonObject{{"hash", "123456"}, {"name", "Test Weapon"}}});
+        QUrl opened;
+        model.setAppWindowOpener([&opened](const QUrl &url) { opened = url; return true; });
+        model.openWeapon(0, false, true);
+        QCOMPARE(opened.path(), QString("/123456/godroll"));
+        QCOMPARE(QUrlQuery(opened).queryItemValue("source"), QString("app"));
+        model.openWeapon(0, false);
+        QCOMPARE(opened.path(), QString("/123456"));
+        model.setShiftEnterGodroll(false);
+        WeaponSearchModel restored;
+        QVERIFY(!restored.shiftEnterGodroll());
+        restored.setShowLatestSeason(false);
+        restored.setWeapons(QJsonArray{QJsonObject{{"hash", "123456"}, {"name", "Test Weapon"}}});
+        restored.setAppWindowOpener([&opened](const QUrl &url) { opened = url; return true; });
+        restored.openWeapon(0, false, true);
+        QCOMPARE(opened.path(), QString("/123456"));
     }
 
     void browserMarginLockPersistsAndLinksBothDirections() {

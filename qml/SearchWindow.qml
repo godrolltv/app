@@ -643,18 +643,21 @@ Rectangle {
                     }
                 }
 
-                Keys.onReturnPressed: function(event) {
+                function openSelectedWeapon(event) {
                     var forceBrowser = (event.modifiers & Qt.ControlModifier) !== 0
+                    var requestGodroll = (event.modifiers & Qt.ShiftModifier) !== 0
                     if (resultsList.currentIndex >= 0) {
-                        searchModel.openWeapon(resultsList.currentIndex, forceBrowser)
+                        searchModel.openWeapon(resultsList.currentIndex, forceBrowser, requestGodroll)
                         searchWindow.close()
                     } else if (resultsList.count > 0) {
                         // If nothing selected but there are results, open first one
-                        searchModel.openWeapon(0, forceBrowser)
+                        searchModel.openWeapon(0, forceBrowser, requestGodroll)
                         searchWindow.close()
                     }
                     event.accepted = true
                 }
+                Keys.onReturnPressed: function(event) { openSelectedWeapon(event) }
+                Keys.onEnterPressed: function(event) { openSelectedWeapon(event) }
 
                 
                 // F5 to reload weapon list

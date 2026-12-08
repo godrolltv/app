@@ -1,5 +1,7 @@
 #include <QtTest>
 #include <QCloseEvent>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QTabBar>
 #include <QApplication>
 #include <QStandardPaths>
@@ -50,6 +52,72 @@ BrowserNavigationPolicy testNavigationPolicy(QList<QUrl> *external = nullptr) {
 class EmbeddedBrowserTests : public QObject {
     Q_OBJECT
 private slots:
+    void tabContextMenuTargetsClickedViewAndProtectsInventory() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (auto *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                    socket->readAll();
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<p>weapon</p>");
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QList<QUrl> external;
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy(&external));
+        QVERIFY(backends.tabs->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        struct BlockNetwork final : QWebEngineUrlRequestInterceptor {
+            void interceptRequest(QWebEngineUrlRequestInfo &info) override {
+                if (info.requestUrl().host() != "127.0.0.1") info.block(true);
+            }
+        } interceptor;
+        window->findChild<QWebEngineView *>()->page()->profile()->setUrlRequestInterceptor(&interceptor);
+        backends.tabs->openTab(QUrl("https://godroll.tv/my-inventory?source=app"), true);
+        for (int hash : {111, 222, 333})
+            backends.tabs->openTab(QUrl(QString("https://godroll.tv/%1").arg(hash)), false);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        auto *stack = window->findChild<QStackedWidget *>();
+        QWebEngineView *clickedView = nullptr;
+        for (auto *view : window->findChildren<QWebEngineView *>())
+            if (view->property("weaponIdentity").toString() == "111") clickedView = view;
+        QVERIFY(clickedView);
+        const QUrl clickedUrl(QString("http://127.0.0.1:%1/111/test-roll?source=app").arg(server.serverPort()));
+        clickedView->setUrl(clickedUrl);
+        QTRY_COMPARE(clickedView->url(), clickedUrl);
+        const auto openMenu = [&](int index) {
+            QContextMenuEvent event(QContextMenuEvent::Mouse, tabs->tabRect(index).center(), QPoint(20, 20));
+            QApplication::sendEvent(tabs, &event);
+            return window->findChild<QMenu *>("browserTabContextMenu");
+        };
+        auto *menu = openMenu(1);
+        QVERIFY(menu);
+        QCOMPARE(tabs->currentIndex(), 3); // Right-click must not select the target.
+        menu->findChild<QAction *>("openPageInDefaultBrowser")->trigger();
+        QCOMPARE(external, QList<QUrl>{clickedUrl});
+        tabs->moveTab(1, 2); // The menu must follow the view, not the old index.
+        menu->findChild<QAction *>("closeRightContextTabs")->trigger();
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(stack->currentWidget(), clickedView);
+        menu->findChild<QAction *>("closeOtherContextTabs")->trigger();
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(tabs->tabData(0).toBool());
+        QCOMPARE(stack->currentWidget(), clickedView);
+        delete menu;
+        menu = openMenu(0);
+        QVERIFY(menu);
+        menu->findChild<QAction *>("closeContextTab")->trigger();
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(!tabs->tabData(0).toBool());
+        QCOMPARE(stack->currentWidget(), clickedView);
+        delete menu;
+    }
+
     void weaponTabsReuseHashIgnoringUrlDetails() {
         QCOMPARE(browserWeaponIdentity(QUrl("https://godroll.tv/4276696963/last-man-standing/roll?q=test#details")), QString("4276696963"));
         QCOMPARE(browserWeaponIdentity(QUrl("https://godroll.tv/navigate/4276696963?source=app")), QString("4276696963"));
@@ -75,6 +143,11 @@ private slots:
         QCOMPARE(tabs->count(), 2);
         QCOMPARE(tabs->currentIndex(), 0);
         QCOMPARE(window->findChild<QStackedWidget *>()->currentWidget(), originalPage);
+        const QUrl godrollUrl("https://godroll.tv/4276696963/godroll?source=app");
+        backends.tabs->openTab(godrollUrl, false);
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(window->findChild<QStackedWidget *>()->currentWidget(), originalPage);
+        QCOMPARE(backends.tabs->requestedUrl(), godrollUrl);
         qobject_cast<QAbstractButton *>(tabs->tabButton(0, QTabBar::RightSide))->click();
         backends.tabs->openTab(QUrl("https://godroll.tv/4276696963"), false);
         QCOMPARE(tabs->count(), 2);
@@ -940,6 +1013,9 @@ private slots:
         QVERIFY(!backend->isVisible());
         if (motion->state() == QAbstractAnimation::Running) {
             motion->setCurrentTime(motion->duration() / 2);
+            auto *overlay = window->findChild<QWidget *>("browserVisibilityOverlay");
+            QVERIFY(overlay && overlay->isVisible());
+            QVERIFY(!overlay->isWindow()); // No second native alpha can accumulate.
             QVERIFY(window->windowOpacity() > 0 && window->windowOpacity() < 1);
             QCOMPARE(window->geometry(), bounds);
             QVERIFY(window->isVisible()); // Fade finishes before the native hide.
@@ -950,6 +1026,8 @@ private slots:
         QCOMPARE(window->geometry(), bounds);
         QVERIFY(!window->isMaximized());
         QCOMPARE(window->windowOpacity(), 1.0);
+        for (auto *overlay : window->findChildren<QWidget *>("browserVisibilityOverlay"))
+            QVERIFY(!overlay->isVisible()); // No stale snapshot can obscure the live page.
         for (int i = 0; i < 10; ++i) {
             backend->closeWindow();
             backend->showMaximizedAndActivate();

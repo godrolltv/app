@@ -111,11 +111,14 @@ Retained asynchronous tests sometimes count real emitted signals or completion c
 
 | Test | Specific bug it catches |
 | --- | --- |
+| `godrollShortcutBuildsActionUrlAndPersistsOptOut` (added after audit) | Shift+Enter loses the Godroll action URL, changes ordinary Enter, or ignores the saved opt-out after restart. |
 | `preferencesDefaultOnAndPersistIndependently` | Changing/reloading one browser preference resets independently saved native-window or external-browser preferences. |
 | `browserAppearancePersistsAndClamps` | Fractional opacity is truncated on reload, values exceed supported opacity limits, or independent margins are lost. |
 | `browserMarginLockPersistsAndLinksBothDirections` | Linked margins update in only one direction, remain linked after unlocking, or restore the wrong lock state. |
 
 ## Deleted methods
+
+Post-audit regression: `tabContextMenuTargetsClickedViewAndProtectsInventory` verifies that a background tab's menu opens that tab's URL, follows reordered tabs, preserves My Inventory during bulk closes, and still allows explicitly closing My Inventory.
 
 ### embedded_browser_tests.cpp
 

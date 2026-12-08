@@ -452,6 +452,14 @@ Item {
                     onToggled: trayIcon.startupEnabled = checked
                 }
                 SettingSwitch {
+                    objectName: "shiftEnterGodrollSwitch"
+                    visible: settingsWindow.currentTab === 0
+                    text: "Shift+Enter in Weapon List"
+                    description: "Open the selected weapon's Community Godroll. Requires signing in to Godroll.tv in the browser you use."
+                    checked: searchModel.shiftEnterGodroll
+                    onToggled: searchModel.shiftEnterGodroll = checked
+                }
+                SettingSwitch {
                     objectName: "autoRefreshSwitch"
                     visible: settingsWindow.currentTab === 0
                     text: "Auto Refresh Weapon List"

@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QContextMenuEvent>
 
 class BrowserTabCloseButton final : public QToolButton {
 public:
@@ -32,6 +33,7 @@ protected:
 class BrowserTabs final : public QTabBar {
 public:
     std::function<void()> surfaceChanged;
+    std::function<void(int, const QPoint &)> contextMenuRequested;
     QRegion surfaceRegion() const {
         QRegion region;
         for (int i = 0; i < count(); ++i)
@@ -202,6 +204,7 @@ protected:
     }
     void mousePressEvent(QMouseEvent *event) override {
         const int index = tabAt(event->position().toPoint());
+        if (event->button() == Qt::RightButton) { event->accept(); return; }
         if (event->button() == Qt::LeftButton && index >= 0 && tabData(index).toBool()) {
             setCurrentIndex(index); event->accept(); return;
         }
@@ -227,6 +230,13 @@ protected:
         m_hover = tabAt(event->position().toPoint());
         updateCloseButtons();
         update();
+    }
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        const int index = event->reason() == QContextMenuEvent::Keyboard ? currentIndex() : tabAt(event->pos());
+        if (index >= 0 && contextMenuRequested) {
+            contextMenuRequested(index, event->globalPos());
+            event->accept();
+        } else event->ignore();
     }
     void leaveEvent(QEvent *event) override { m_hover = -1; updateCloseButtons(); update(); QTabBar::leaveEvent(event); }
     void focusInEvent(QFocusEvent *event) override { QTabBar::focusInEvent(event); updateCloseButtons(); }
