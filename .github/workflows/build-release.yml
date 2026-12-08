@@ -184,7 +184,7 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Added Shift+Enter to open a weapon's Community Godroll, with a toggle in General settings (sign-in required)
+          - Added Shift+Enter and Shift+Click to open a weapon's Community Godroll, with a toggle in General settings (sign-in required)
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering

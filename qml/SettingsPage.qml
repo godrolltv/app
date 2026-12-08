@@ -454,7 +454,7 @@ Item {
                 SettingSwitch {
                     objectName: "shiftEnterGodrollSwitch"
                     visible: settingsWindow.currentTab === 0
-                    text: "Shift+Enter in Weapon List"
+                    text: "Shift+Enter / Shift+Click in Weapon List"
                     description: "Open the selected weapon's Community Godroll. Requires signing in to Godroll.tv in the browser you use."
                     checked: searchModel.shiftEnterGodroll
                     onToggled: searchModel.shiftEnterGodroll = checked

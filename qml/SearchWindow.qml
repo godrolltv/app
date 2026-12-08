@@ -858,7 +858,8 @@ Rectangle {
                 
                 onClicked: function(modifiers) {
                     searchModel.openWeapon(index,
-                        (modifiers & Qt.ControlModifier) !== 0)
+                        (modifiers & Qt.ControlModifier) !== 0,
+                        (modifiers & Qt.ShiftModifier) !== 0)
                     searchWindow.close()
                 }
                 
