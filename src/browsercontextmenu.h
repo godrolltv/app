@@ -22,6 +22,8 @@ inline QIcon browserMenuIcon(const QString &name) {
     QIcon icon;
     for (const auto mode : {QIcon::Normal, QIcon::Active, QIcon::Selected, QIcon::Disabled}) {
         QByteArray svg = source;
+        if (name == QStringLiteral("square"))
+            svg.replace("fill=\"none\"", "fill=\"currentColor\"");
         svg.replace("currentColor", mode == QIcon::Disabled ? "#888888" :
                     (mode == QIcon::Selected || mode == QIcon::Active) ? "#1a1a1a" : "#eeeeee");
         QBuffer buffer(&svg);
