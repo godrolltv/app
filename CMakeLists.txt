@@ -33,6 +33,7 @@ qt_policy(SET QTP0001 NEW)
 # Source files
 set(SOURCES
     src/main.cpp
+    src/destinymonitor.cpp
     src/weaponsearchmodel.cpp
     src/globalhotkey.cpp
     src/appwindowcontroller.cpp
@@ -48,6 +49,7 @@ set(SOURCES
 
 set(HEADERS
     src/focustrace.h
+    src/destinymonitor.h
     src/launchersettings.h
     src/weaponsearchmodel.h
     src/globalhotkey.h
@@ -102,6 +104,7 @@ qt_add_qml_module(GodrollLauncher
         resources/lucide/rotate-cw.svg
         resources/lucide/x.svg
         resources/lucide/square.svg
+        resources/lucide/pin.svg
         resources/lucide/scissors.svg
         resources/lucide/copy.svg
         resources/lucide/clipboard-paste.svg
@@ -188,6 +191,7 @@ if(BUILD_TESTING)
               resources/lucide/rotate-cw.svg
               resources/lucide/x.svg
               resources/lucide/square.svg
+              resources/lucide/pin.svg
               resources/lucide/scissors.svg
               resources/lucide/copy.svg
               resources/lucide/clipboard-paste.svg

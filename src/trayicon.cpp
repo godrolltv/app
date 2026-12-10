@@ -275,7 +275,7 @@ void TrayIcon::onActivated(QSystemTrayIcon::ActivationReason reason)
 void TrayIcon::setHotkeyStatus(const QString &shortcut, bool registered)
 {
     m_currentShortcut = shortcut;
-    if (registered) {
+    if (registered || shortcut.isEmpty()) {
         m_hotkeyAction->setText("Change Global Shortcut");
     } else {
         m_hotkeyAction->setText("Change Global Shortcut (Unavailable)");

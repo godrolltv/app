@@ -23,6 +23,11 @@ public:
     void setLauncherWindow(QWindow *window);
     bool openWeapon(const QUrl &url);
     void toggleInventory();
+    void hideBrowser();
+    void hideVisibleInventory();
+    bool browserVisible() const { return m_browserVisible; }
+    bool inventoryVisible() const { return m_inventoryVisible; }
+    void toggleBrowser();
 public slots:
     void beginLauncherPreview();
     void finishLauncherPreview();
@@ -37,12 +42,16 @@ public:
 
 signals:
     void ready();
+    void visibilityChanged();
     void preparingChanged(bool preparing);
     void errorOccurred(const QString &message);
     void stateReceived(const QJsonObject &state);
 
 private:
     bool start();
+    void setVisibility(bool browser, bool inventory);
+    bool m_browserVisible = false;
+    bool m_inventoryVisible = false;
     bool request(const QJsonObject &command);
     void send(const QJsonObject &command);
     void receive();
@@ -65,6 +74,7 @@ private:
     bool m_failed = false;
     bool m_userRequested = false;
     bool m_preparingForUser = false;
+    bool m_openNextWeaponInNewTab = false;
 #ifdef Q_OS_WIN
     void *m_job = nullptr;
 #endif

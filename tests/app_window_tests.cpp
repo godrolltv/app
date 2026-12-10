@@ -27,6 +27,28 @@ public:
 class AppWindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void clearedDefaultShortcutStaysUnassignedAfterResumeAndRestart() {
+#ifdef Q_OS_WIN
+        const QString key("testClearShortcut");
+        LauncherSettings settings;
+        settings.remove(key);
+        {
+            GlobalHotkey shortcut(key, "Ctrl+Alt+Shift+F20", true);
+            shortcut.suspendForShortcutCapture();
+            shortcut.setGameSuspended(true);
+            shortcut.clearShortcut();
+            shortcut.resumeAfterShortcutCapture();
+            shortcut.setGameSuspended(false);
+            QVERIFY(shortcut.shortcutText().isEmpty());
+            QVERIFY(!shortcut.isRegistered());
+            QVERIFY(shortcut.lastErrorMessage().isEmpty());
+        }
+        GlobalHotkey restored(key, "Ctrl+Alt+Shift+F20", true);
+        QVERIFY(restored.shortcutText().isEmpty());
+        QVERIFY(!restored.isRegistered());
+        settings.remove(key);
+#endif
+    }
     void optionalInventoryShortcutStartsUnassignedAndPreservesSavedChoice() {
 #ifdef Q_OS_WIN
         const QString key("testOptionalInventoryShortcut");
@@ -134,6 +156,16 @@ private slots:
         shortcut.setSettingsFocusSuspended(false);
         QVERIFY(available());
         shortcut.resumeAfterShortcutCapture();
+        QVERIFY(!available());
+        // Closing Settings must not restore a shortcut while the game is absent.
+        shortcut.setGameSuspended(true);
+        QVERIFY(available());
+        shortcut.suspendForShortcutCapture();
+        shortcut.setSettingsFocusSuspended(true);
+        shortcut.resumeAfterShortcutCapture();
+        shortcut.setSettingsFocusSuspended(false);
+        QVERIFY(available());
+        shortcut.setGameSuspended(false);
         QVERIFY(!available());
 #endif
     }

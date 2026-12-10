@@ -17,10 +17,16 @@ Rectangle {
     property bool closing: false
     readonly property bool settingsFocusActive: visible && Window.active
     signal closed()
-    signal editShortcutRequested(bool inventory, Item trigger)
+    signal editShortcutRequested(int shortcutType, Item trigger)
 
-    onSettingsFocusActiveChanged: appWindowHotkey.setSettingsFocusSuspended(settingsFocusActive)
-    Component.onDestruction: appWindowHotkey.setSettingsFocusSuspended(false)
+    onSettingsFocusActiveChanged: {
+        appWindowHotkey.setSettingsFocusSuspended(settingsFocusActive)
+        hideBrowserHotkey.setSettingsFocusSuspended(settingsFocusActive)
+    }
+    Component.onDestruction: {
+        appWindowHotkey.setSettingsFocusSuspended(false)
+        hideBrowserHotkey.setSettingsFocusSuspended(false)
+    }
 
     function openDialog() {
         closing = false
@@ -143,8 +149,8 @@ Rectangle {
             Layout.fillHeight: true
             currentTab: tabs.currentIndex
             showHeading: false
-            onEditShortcut: function(inventory, trigger) {
-                dialog.editShortcutRequested(inventory, trigger)
+            onEditShortcut: function(shortcutType, trigger) {
+                dialog.editShortcutRequested(shortcutType, trigger)
             }
         }
     }

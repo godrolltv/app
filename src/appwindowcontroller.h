@@ -22,8 +22,12 @@ public:
     virtual bool recreateWindow() { return true; }
     virtual void refreshAppearance() {}
     virtual bool showExistingToolWindowWithoutActivation() { return false; }
-    virtual void openTab(const QUrl &url, bool inventory) { Q_UNUSED(inventory); navigate(url); }
+    virtual void openTab(const QUrl &url, bool inventory, bool forceNew = false) { Q_UNUSED(inventory); Q_UNUSED(forceNew); navigate(url); }
     virtual bool inventoryTabActive() const { return false; }
+    virtual bool hasInventoryTab() const { return false; }
+    virtual bool canRestoreBrowserWindow() const { return false; }
+    virtual void setNewWeaponTabHandler(std::function<void()> handler) { Q_UNUSED(handler); }
+    virtual void setVisibilityHandler(std::function<void()> handler) { Q_UNUSED(handler); }
 };
 
 class AppWindowController : public QObject {

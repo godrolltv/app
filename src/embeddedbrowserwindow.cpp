@@ -2,6 +2,7 @@
 #include "browsertitlebar.h"
 #include "browsertabs.h"
 #include "browserpagecolor.h"
+#include "browsercolors.h"
 #include "browserweaponidentity.h"
 #include "browserresize.h"
 #include "browserwindowpreferences.h"
@@ -19,6 +20,8 @@
 #include <QMainWindow>
 #include <QPushButton>
 #include <QShortcut>
+#include <QPainter>
+#include <QImageReader>
 #include <QResizeEvent>
 #include <QMoveEvent>
 #include <QMouseEvent>
@@ -244,7 +247,7 @@ public:
         browserPage->onExternalNavigation = [this]() {
             if (isWindow() && parentWidget()) deleteLater();
         };
-        page()->setBackgroundColor(QColor("#1a1a1a"));
+        page()->setBackgroundColor(browserThemeBackground().color());
         connect(this, &QWebEngineView::loadFinished, this, [this](bool ok) {
             if (!m_initialHistoryCleared && ok && isExternalWebUrl(url())) {
                 history()->clear(); // Drop warm-up entries, retain the current page.
@@ -301,8 +304,67 @@ private:
     bool m_initialHistoryCleared = false;
 };
 
+class BrowserLoadingSpinner final : public QWidget {
+public:
+    explicit BrowserLoadingSpinner(QWidget *parent) : QWidget(parent) {
+        // Web Loading.js: 64 px logo, with room for its rotated 1.1x bounds.
+        setFixedSize(104, 104);
+        setAccessibleName("Loading page");
+        QImageReader logo(":/qt/qml/GodrollLauncher/resources/logo.svg");
+        logo.setScaledSize(QSize(256, 256));
+        m_logo = logo.read();
+        m_easing.setType(QEasingCurve::BezierSpline);
+        m_easing.addCubicBezierSegment(QPointF(0.4, 0), QPointF(0.2, 1), QPointF(1, 1));
+        m_animation.setStartValue(0.0);
+        m_animation.setEndValue(1.0);
+        m_animation.setDuration(3000);
+        m_animation.setLoopCount(-1);
+        connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            m_phase = value.toReal();
+            update();
+        });
+    }
+protected:
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        bool animate = true;
+#ifdef Q_OS_WIN
+        BOOL enabled = TRUE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) animate = enabled;
+#endif
+        if (animate) m_animation.start();
+        else { m_phase = 0; update(); }
+    }
+    void hideEvent(QHideEvent *event) override {
+        m_animation.stop();
+        QWidget::hideEvent(event);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        // CSS applies the cubic-bezier independently between each keyframe.
+        const qreal position = m_phase * 4;
+        const int segment = qMin(3, int(position));
+        const qreal eased = m_easing.valueForProgress(position - segment);
+        const qreal pulse = segment % 2 == 0 ? eased : 1 - eased;
+        painter.translate(rect().center() + QPointF(0.5, 0.5));
+        painter.rotate((segment + eased) * 90);
+        painter.scale(1 + 0.1 * pulse, 1 + 0.1 * pulse);
+        painter.setOpacity(1 - 0.1 * pulse);
+        painter.drawImage(QRectF(-32, -32, 64, 64), m_logo);
+    }
+private:
+    QVariantAnimation m_animation;
+    QImage m_logo;
+    QEasingCurve m_easing;
+    qreal m_phase = 0;
+};
+
 class BrowserWindow final : public QMainWindow {
 public:
+    std::function<void()> onNewWeaponTab;
+    std::function<void()> onVisibilityChanged;
     BrowserWindow(QWebEngineProfile *profile, BrowserNavigationPolicy policy, const QString &name, const QString &title, bool tabs = false)
         : QMainWindow(nullptr, (customBrowserWindowEnabled() || browserHeaderHidden() ? Qt::Tool : Qt::Window)
                                   | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint),
@@ -321,13 +383,20 @@ public:
         resize(1280, 800);
         m_stack->addWidget(m_view);
 
+        m_loadingPage = new QWidget(m_stack);
+        m_loadingPage->setObjectName("browserInitialLoading");
+        auto *loadingLayout = new QVBoxLayout(m_loadingPage);
+        loadingLayout->setAlignment(Qt::AlignCenter);
+        loadingLayout->addWidget(new BrowserLoadingSpinner(m_loadingPage), 0, Qt::AlignCenter);
+        m_stack->addWidget(m_loadingPage);
+
         auto *error = new QWidget(m_stack);
         m_errorPage = error;
-        error->setStyleSheet("background: #1a1a1a; color: white; font-family: 'Space Grotesk';");
         auto *layout = new QVBoxLayout(error);
         layout->setAlignment(Qt::AlignCenter);
         layout->setSpacing(16);
         auto *message = new QLabel("Godroll.tv couldn't load. Check your connection and try again.", error);
+        m_errorMessage = message;
         message->setAlignment(Qt::AlignCenter);
         message->setWordWrap(true);
         layout->addWidget(message);
@@ -378,6 +447,7 @@ public:
             row->setContentsMargins(0, 0, 0, 0);
             row->setSpacing(0);
             m_tabBar = new BrowserTabs(strip);
+            m_tabBar->setFocusPolicy(Qt::NoFocus);
             m_tabBar->contextMenuRequested = [this](int index, const QPoint &position) {
                 showTabContextMenu(index, position);
             };
@@ -396,6 +466,12 @@ public:
             row->addLayout(closeColumn);
             connect(closeAll, &QAbstractButton::clicked, this, [this]() { closeAllTabs(); });
             auto *closeWeapons = new QShortcut(QKeySequence("Ctrl+Shift+W"), this);
+            auto *newWeaponTab = new QShortcut(QKeySequence("Ctrl+T"), this);
+            newWeaponTab->setObjectName("browserNewWeaponTab");
+            newWeaponTab->setAutoRepeat(false);
+            connect(newWeaponTab, &QShortcut::activated, this, [this]() {
+                if (onNewWeaponTab) onNewWeaponTab();
+            });
             closeWeapons->setObjectName("browserCloseWeaponTabs");
             closeWeapons->setAutoRepeat(false);
             connect(closeWeapons, &QShortcut::activated, this, [this]() {
@@ -423,6 +499,8 @@ public:
             }
             contentLayout->addWidget(strip);
             wireTabView(m_view);
+        }
+        {
             auto *pageColorPoll = new QTimer(this);
             pageColorPoll->setInterval(750);
             connect(pageColorPoll, &QTimer::timeout, this, [this]() {
@@ -433,7 +511,7 @@ public:
         contentLayout->addWidget(m_stack, 1);
         setCentralWidget(container);
         container->installEventFilter(this);
-        refreshTabBackground();
+        applyThemeBackground();
         if (m_headerHidden && !m_tabMode) m_headerlessClose = createBrowserCloseButton(this);
         auto *escapePoll = new QTimer(this);
         escapePoll->setInterval(150);
@@ -518,7 +596,8 @@ public:
                 m_loading = true;
                 titleBar->setPageTitle({});
                 m_requestedUrl = info.url();
-                m_stack->setCurrentWidget(m_view);
+                m_stack->setCurrentWidget(!m_view->property("tabHasDocument").toBool() &&
+                    info.url().scheme().startsWith("http") ? m_loadingPage : m_view);
                 break;
             case QWebEngineLoadingInfo::LoadStoppedStatus:
                 if (static_cast<BrowserPage *>(m_view->page())->rejectedNavigation()) {
@@ -529,10 +608,17 @@ public:
                 }
                 // Replacing an in-progress navigation is not a connection
                 // failure, and must not replace it with an error.
-                if (info.url() == m_requestedUrl)
+                if (info.url() == m_requestedUrl) {
                     m_loading = false;
+                    if (m_stack->currentWidget() == m_loadingPage) {
+                        m_errorMessage->setText("Loading stopped. Reload to try again.");
+                        m_stack->setCurrentWidget(error);
+                    }
+                }
                 break;
             case QWebEngineLoadingInfo::LoadSucceededStatus:
+                if (info.url().scheme().startsWith("http"))
+                    m_view->setProperty("tabHasDocument", true);
                 m_loading = false;
                 m_failed = false;
                 m_stack->setCurrentWidget(m_view);
@@ -548,6 +634,7 @@ public:
                     break;
                 }
                 m_failed = true;
+                m_errorMessage->setText("Godroll.tv couldn't load. Check your connection and try again.");
                 m_stack->setCurrentWidget(error);
                 break;
             }
@@ -634,7 +721,12 @@ public:
     int activeTabIndex() const { return m_tabBar ? m_tabBar->currentIndex() : -1; }
     void activateTabIndex(int index) { if (m_tabBar) m_tabBar->setCurrentIndex(index); }
 
-    void openTab(const QUrl &url, bool inventory) {
+    bool hasInventoryTab() const {
+        for (auto *view : m_tabs)
+            if (view->property("inventoryTab").toBool()) return true;
+        return false;
+    }
+    void openTab(const QUrl &url, bool inventory, bool forceNew = false) {
         // A new open request must not inherit tabs explicitly closed during
         // the preceding exit, or be deleted by that exit's delayed cleanup.
         if (m_discardTabsAfterHide) {
@@ -644,7 +736,7 @@ public:
         }
         if (!m_tabMode) { navigate(url); return; }
         const QString weaponIdentity = inventory ? QString() : browserWeaponIdentity(url);
-        if (!weaponIdentity.isEmpty()) {
+        if (!forceNew && !weaponIdentity.isEmpty()) {
             for (int i = 0; i < m_tabs.size(); ++i) {
                 if (!m_tabs[i]->property("inventoryTab").toBool() &&
                     m_tabs[i]->property("weaponIdentity").toString() == weaponIdentity) {
@@ -694,6 +786,7 @@ public:
             m_tabBar->setTabData(index, inventory);
             const QPointer<BrowserView> guard(view);
             m_tabBar->addCloseButton(index, [this, guard]() { if (guard) closeTab(m_tabs.indexOf(guard)); });
+            m_tabBar->setTabClosable(index, !inventory || !m_stickyInventory);
             m_tabBar->setCurrentIndex(index);
         }
         m_tabBar->setTabLoading(index, true);
@@ -709,6 +802,7 @@ public:
         m_routerPending = false;
         m_view = m_tabs[index];
         syncActiveTab();
+        if (onVisibilityChanged) onVisibilityChanged();
         if (hasNativeFocus()) focusPage();
     }
     void showTabContextMenu(int index, const QPoint &position) {
@@ -724,6 +818,7 @@ public:
         menu->addSeparator();
         auto *close = menu->addAction(browserMenuIcon("x"), "Close Tab");
         close->setObjectName("closeContextTab");
+        close->setEnabled(!target->property("inventoryTab").toBool() || !m_stickyInventory);
         connect(close, &QAction::triggered, menu, [this, target]() {
             if (target) closeTab(m_tabs.indexOf(target));
         });
@@ -749,6 +844,23 @@ public:
         };
         addBulkClose("Close Other Tabs", "closeOtherContextTabs", false);
         addBulkClose("Close Tabs to the Right", "closeRightContextTabs", true);
+        if (target->property("inventoryTab").toBool()) {
+            menu->addSeparator();
+            auto *sticky = menu->addAction(browserMenuIcon("pin"), "Pin");
+            sticky->setIconVisibleInMenu(true);
+            sticky->setObjectName("stickyInventoryTab");
+            sticky->setCheckable(true);
+            sticky->setChecked(m_stickyInventory);
+            connect(sticky, &QAction::toggled, menu, [this, target, close](bool enabled) {
+                m_stickyInventory = enabled;
+                LauncherSettings settings;
+                settings.setValue("stickyInventoryTab", enabled);
+                if (target) {
+                    m_tabBar->setTabClosable(m_tabs.indexOf(target), !enabled);
+                    close->setEnabled(!enabled);
+                }
+            });
+        }
         connect(target, &QObject::destroyed, menu, &QMenu::close);
         connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
         menu->popup(position);
@@ -756,6 +868,7 @@ public:
 
     void closeTab(int index) {
         if (index < 0 || index >= m_tabs.size()) return;
+        if (m_stickyInventory && m_tabs[index]->property("inventoryTab").toBool()) return;
         if (m_discardTabsAfterHide) return;
         if (m_tabs.size() == 1 && isVisible()) {
             closeAllTabs();
@@ -793,25 +906,33 @@ public:
             // Capture and animate the intact page and tab strip. Destruction
             // only happens once the native browser window is hidden.
             m_discardTabsAfterHide = true;
-            setProperty("launcherPreviewDismissed", true);
+            setProperty("launcherPreviewDismissed", !(m_stickyInventory && hasInventoryTab()));
             hideFromController();
             return;
         }
-        while (!m_tabs.isEmpty()) closeTab(int(m_tabs.size()) - 1);
+        for (int i = int(m_tabs.size()) - 1; i >= 0; --i) closeTab(i);
     }
 
     void discardClosedTabsAfterHide() {
         if (!m_discardTabsAfterHide || isVisible()) return;
         m_discardTabsAfterHide = false;
         recordVisibilityTrace("tabs.discard-after-hide");
-        while (!m_tabs.isEmpty()) closeTab(int(m_tabs.size()) - 1);
+        for (int i = int(m_tabs.size()) - 1; i >= 0; --i) closeTab(i);
     }
 
     void syncActiveTab() {
+        const bool wasShowingPage = m_stack->currentWidget() == m_view;
         m_requestedUrl = m_view->property("tabRequestedUrl").toUrl();
         m_loading = m_view->property("tabLoading").toBool();
         m_failed = m_view->property("tabFailed").toBool();
-        m_stack->setCurrentWidget(m_failed ? m_errorPage : m_view);
+        const bool firstDocument = !m_view->property("tabHasDocument").toBool();
+        const bool stopped = m_view->property("tabStopped").toBool();
+        m_errorMessage->setText(stopped ? "Loading stopped. Reload to try again."
+            : "Godroll.tv couldn't load. Check your connection and try again.");
+        m_stack->setCurrentWidget(m_failed || (firstDocument && stopped) ? m_errorPage
+            : firstDocument && m_loading ? m_loadingPage : m_view);
+        if (!wasShowingPage && m_stack->currentWidget() == m_view && hasNativeFocus())
+            focusPage();
         const QString title = m_view->title();
         setWindowTitle(title.isEmpty() ? "Godroll.tv" : title);
         m_titleBar->setPageTitle(windowTitle());
@@ -823,10 +944,10 @@ public:
     }
     void refreshPageColor(BrowserView *view) {
         const int index = m_tabs.indexOf(view);
-        if (index < 0) return;
+        if (m_tabMode && index < 0) return;
         const QUrl url = view->url();
         if (!canReadBrowserPageColor(url) || view->property("tabLoading").toBool() || view->property("tabFailed").toBool()) {
-            m_tabBar->setPageBackground(index, {});
+            if (m_tabBar) m_tabBar->setPageBackground(index, {});
             return;
         }
         if (view->property("pageColorPending").toBool()) return;
@@ -834,16 +955,37 @@ public:
         const int generation = view->property("pageColorGeneration").toInt();
         const QPointer<BrowserWindow> owner(this);
         const QPointer<BrowserView> pageView(view);
-        view->page()->runJavaScript(browserPageColorScript(), [owner, pageView, url, generation](const QVariant &result) {
+        view->page()->runJavaScript(browserThemeAndPageColorScript(), [owner, pageView, url, generation](const QVariant &result) {
             if (!owner || !pageView) return;
             pageView->setProperty("pageColorPending", false);
             if (pageView->url() != url || !canReadBrowserPageColor(pageView->url()) ||
                 pageView->property("tabLoading").toBool() || generation != pageView->property("pageColorGeneration").toInt()) return;
             const int tab = owner->m_tabs.indexOf(pageView);
-            if (tab >= 0) owner->m_tabBar->setPageBackground(tab, browserPageColorResult(result));
+            const auto colors = result.toMap();
+            if (owner->isVisible() && owner->m_view == pageView && !owner->m_loading && !owner->m_failed &&
+                browserThemeBackground().remember(browserPageColorResult(colors.value("theme")))) {
+                for (auto *widget : QApplication::topLevelWidgets())
+                    if (auto *window = dynamic_cast<BrowserWindow *>(widget)) window->applyThemeBackground();
+            }
+            if (tab >= 0) owner->m_tabBar->setPageBackground(tab, browserPageColorResult(colors.value("page")));
         });
     }
     void wireTabView(BrowserView *view) {
+        connect(view->page()->action(QWebEnginePage::Stop), &QAction::triggered, this, [this, view]() {
+            view->setProperty("tabStopped", true);
+            view->setProperty("tabLoading", false);
+            view->setProperty("tabFailed", false);
+            view->stop();
+            view->page()->action(QWebEnginePage::Reload)->setEnabled(true);
+            view->page()->action(QWebEnginePage::Stop)->setEnabled(false);
+            const int index = m_tabs.indexOf(view);
+            if (index >= 0) m_tabBar->setTabLoading(index, false);
+            if (view == m_view) syncActiveTab();
+        });
+        connect(view->page()->action(QWebEnginePage::Reload), &QAction::triggered, this, [view]() {
+            if (view->property("tabStopped").toBool() && !view->property("tabHasDocument").toBool())
+                view->setUrl(view->property("tabRequestedUrl").toUrl());
+        });
         const QPointer<BrowserView> guard(view);
         view->onCloseRequested = [this, guard]() { if (guard) closeTab(m_tabs.indexOf(guard)); };
         connect(view, &QWebEngineView::iconChanged, this, [this, view](const QIcon &icon) {
@@ -869,15 +1011,19 @@ public:
         connect(view->page(), &QWebEnginePage::loadingChanged, this, [this, view](const QWebEngineLoadingInfo &info) {
             const bool started = info.status() == QWebEngineLoadingInfo::LoadStartedStatus;
             if (started) {
+                view->setProperty("tabStopped", false);
                 view->setProperty("pageColorGeneration", view->property("pageColorGeneration").toInt() + 1);
                 view->setProperty("tabRequestedUrl", info.url());
                 view->setProperty("tabLoading", true);
                 view->setProperty("tabFailed", false);
             } else {
                 if (info.status() == QWebEngineLoadingInfo::LoadStoppedStatus &&
+                    !view->property("tabStopped").toBool() &&
                     info.url() != view->property("tabRequestedUrl").toUrl()) return;
+                if (info.status() == QWebEngineLoadingInfo::LoadSucceededStatus &&
+                    info.url().scheme().startsWith("http")) view->setProperty("tabHasDocument", true);
                 view->setProperty("tabLoading", false);
-                view->setProperty("tabFailed", info.status() == QWebEngineLoadingInfo::LoadFailedStatus &&
+                view->setProperty("tabFailed", !view->property("tabStopped").toBool() && info.status() == QWebEngineLoadingInfo::LoadFailedStatus &&
                     !static_cast<BrowserPage *>(view->page())->rejectedNavigation());
             }
             const int index = m_tabs.indexOf(view);
@@ -949,6 +1095,8 @@ public:
     void loadDocument(const QUrl &url) {
         m_routerPending = false;
         m_loading = true;
+        if (!m_view->property("tabHasDocument").toBool() && url.scheme().startsWith("http"))
+            m_stack->setCurrentWidget(m_loadingPage);
         m_view->setUrl(url);
     }
 
@@ -976,7 +1124,9 @@ public:
     QUrl currentUrl() const { return m_failed ? QUrl() : m_view->url(); }
     QUrl requestedUrl() const { return m_requestedUrl; }
     bool isLoading() const { return m_loading || m_routerPending; }
-    void focusPage() { m_view->setFocus(Qt::OtherFocusReason); }
+    void focusPage() {
+        if (m_stack->currentWidget() == m_view) m_view->setFocus(Qt::OtherFocusReason);
+    }
     bool wantsVisible() const { return m_targetVisible && isVisible() && !isMinimized(); }
     void hideFromController() {
         QScopedValueRollback<bool> guard(m_controllerClosing, true);
@@ -1057,6 +1207,7 @@ public:
         m_visibility.stop();
         if (!reversing) m_progress = 0;
         m_targetVisible = true;
+        if (onVisibilityChanged) onVisibilityChanged();
         {
             QScopedValueRollback<bool> guard(m_applyingVisibility, true);
             applyVisibilityFrame();
@@ -1104,6 +1255,7 @@ protected:
         recordVisibilityTrace("owner.hide-event");
         ++m_escapeGeneration;
         QMainWindow::hideEvent(event);
+        if (onVisibilityChanged) onVisibilityChanged();
         if (!m_applyingVisibility) cancelVisibilityForUser();
         // Also clean up if the OS hides the owner instead of using closeEvent.
         if (!m_applyingMaximize) finishMaximizeTransition();
@@ -1133,6 +1285,7 @@ protected:
     void changeEvent(QEvent *event) override
     {
         QMainWindow::changeEvent(event);
+        if (event->type() == QEvent::WindowStateChange && onVisibilityChanged) onVisibilityChanged();
         if (event->type() == QEvent::ActivationChange && !hasNativeFocus()) {
             ++m_escapeGeneration;
             setProperty("browserEscapeSafe", false);
@@ -1180,6 +1333,7 @@ protected:
     {
         recordVisibilityTrace("owner.show-event");
         QMainWindow::showEvent(event);
+        if (onVisibilityChanged) onVisibilityChanged();
         updateWindowShape();
         updateResizeHandles();
     }
@@ -1317,6 +1471,7 @@ protected:
         m_visibility.stop();
         if (!reversing) m_progress = 1;
         m_targetVisible = false;
+        if (onVisibilityChanged) onVisibilityChanged();
         applyVisibilityFrame();
         animateVisibility();
     }
@@ -1722,7 +1877,7 @@ private:
             const QSignalBlocker blocker(&m_visibility);
             m_visibility.setStartValue(m_progress);
             m_visibility.setEndValue(m_targetVisible ? 1.0 : 0.0);
-            m_visibility.setDuration(qMax(1, qRound((m_targetVisible ? 250 : 125) *
+            m_visibility.setDuration(qMax(1, qRound((m_targetVisible ? 125 : 100) *
                                                   (m_targetVisible ? 1 - m_progress : m_progress))));
             m_visibility.setEasingCurve(m_targetVisible ? QEasingCurve::OutCubic : QEasingCurve::InCubic);
         }
@@ -1855,11 +2010,20 @@ private:
     const bool m_tabMode;
     QWebEngineProfile *m_profile;
     BrowserNavigationPolicy m_navigationPolicy;
+    void applyThemeBackground() {
+        const QColor color = browserThemeBackground().color();
+        m_loadingPage->setStyleSheet(QString("background: %1; color: #aaaaaa; font-family: 'Space Grotesk';").arg(color.name()));
+        m_errorPage->setStyleSheet(QString("background: %1; color: white; font-family: 'Space Grotesk';").arg(color.name()));
+        m_view->page()->setBackgroundColor(color);
+        for (auto *view : m_tabs) view->page()->setBackgroundColor(color);
+        refreshTabBackground();
+        update();
+    }
     void refreshTabBackground() {
         if (!m_tabStrip) return;
         const bool transparent = m_customWindow && m_headerHidden && (m_windowMargin > 0 || m_verticalMargin > 0);
         m_tabStrip->setStyleSheet(QString("#browserTabStrip { background: %1; }")
-            .arg(transparent ? "transparent" : "#1a1a1a"));
+            .arg(transparent ? QStringLiteral("transparent") : browserThemeBackground().color().name()));
         m_tabBar->setTransparentBackground(transparent);
         update();
     }
@@ -1884,12 +2048,15 @@ private:
         if (m_headerHidden && m_tabStrip && (m_windowMargin > 0 || m_verticalMargin > 0))
             background -= QRect(m_tabStrip->mapTo(this, QPoint()), m_tabStrip->size());
         painter.setClipRegion(background);
-        painter.fillRect(rect(), QColor("#1a1a1a"));
+        painter.fillRect(rect(), browserThemeBackground().color());
     }
     QWidget *m_tabStrip = nullptr;
     BrowserTabs *m_tabBar = nullptr;
     QList<BrowserView *> m_tabs;
     QWidget *m_errorPage = nullptr;
+    bool m_stickyInventory = LauncherSettings().value("stickyInventoryTab", false).toBool();
+    QWidget *m_loadingPage = nullptr;
+    QLabel *m_errorMessage = nullptr;
     BrowserTitleBar *m_titleBar = nullptr;
     QLabel *m_originLabel = nullptr;
     const bool m_customWindow = customBrowserWindowEnabled();
@@ -1971,9 +2138,15 @@ public:
         if (!profile)
             return false;
         m_window = std::make_unique<BrowserWindow>(profile, m_policy, m_name, m_title, m_tabMode);
+        m_window->onNewWeaponTab = m_newTabHandler;
+        m_window->onVisibilityChanged = m_visibilityHandler;
         return true;
     }
     QUrl currentUrl() const override { return m_window ? m_window->currentUrl() : QUrl(); }
+    bool canRestoreBrowserWindow() const override {
+        return m_window && !m_window->property("launcherPreviewDismissed").toBool() &&
+            (m_window->requestedUrl().scheme() == "https" || m_window->requestedUrl().scheme() == "http");
+    }
     QUrl requestedUrl() const override { return m_window ? m_window->requestedUrl() : QUrl(); }
     bool isLoading() const override { return m_window && m_window->isLoading(); }
     bool isVisible() const override {
@@ -2025,10 +2198,19 @@ public:
         return true;
     }
     void navigate(const QUrl &url) override { m_window->navigate(url); }
-    void openTab(const QUrl &url, bool inventory) override {
-        if (ensureWindow()) m_window->openTab(url, inventory);
+    void openTab(const QUrl &url, bool inventory, bool forceNew = false) override {
+        if (ensureWindow()) m_window->openTab(url, inventory, forceNew);
+    }
+    bool hasInventoryTab() const override { return m_window && m_window->hasInventoryTab(); }
+    void setNewWeaponTabHandler(std::function<void()> handler) override {
+        m_newTabHandler = std::move(handler);
+        if (m_window) m_window->onNewWeaponTab = m_newTabHandler;
     }
     bool inventoryTabActive() const override { return m_window && m_window->inventoryTabActive(); }
+    void setVisibilityHandler(std::function<void()> handler) override {
+        m_visibilityHandler = std::move(handler);
+        if (m_window) m_window->onVisibilityChanged = m_visibilityHandler;
+    }
     bool showExistingToolWindowWithoutActivation() override {
         if (!m_window || m_window->windowType() != Qt::Tool ||
             m_window->property("launcherPreviewDismissed").toBool() ||
@@ -2063,6 +2245,8 @@ private:
     // Release our view before releasing the shared profile. Closing or
     // destroying either window must leave the other's session intact.
     std::shared_ptr<BrowserSession> m_session;
+    std::function<void()> m_newTabHandler;
+    std::function<void()> m_visibilityHandler;
     BrowserNavigationPolicy m_policy;
     QString m_name;
     QString m_title;

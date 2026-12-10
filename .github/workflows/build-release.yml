@@ -184,7 +184,12 @@ jobs:
           ## Godroll Launcher v${{ steps.new_version.outputs.NEW_VERSION }}
 
           ### Changes in This Version
-          - Added optional automatic Community Godroll loading in General settings (off by default), or hold Shift when opening a weapon to load it manually (sign-in required)
+
+          - Added **Game-Only Shortcuts** to limit global shortcuts to when Destiny 2 is running. Enable **Allow Weapon Search Outside the Game** to keep weapon search available.
+          - Added a **Toggle Browser** shortcut to show or hide the browser without closing your tabs.
+          - Added a **Pin** option to the **My Inventory** tab's right-click menu to prevent accidental closure.
+          - Added Community Godroll loading for signed-in users: hold **Shift** when opening a weapon, or enable automatic loading in **General** settings (off by default).
+          - Updated shortcut settings to mark key combinations the launcher can't register as **Unavailable**.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering

@@ -1,4 +1,5 @@
 #pragma once
+#include "browsercolors.h"
 
 #include "browsercontextmenu.h"
 #include <QTabBar>
@@ -71,12 +72,12 @@ public:
             else update();
         });
         connect(this, &QTabBar::currentChanged, this, [this]() { updateCloseButtons(); });
-        setStyleSheet("QTabBar { background: #1a1a1a; } QToolButton { border: 0; border-radius: 4px; background: #252525; } QToolButton:hover { background: #444444; }");
+        setTransparentBackground(false);
     }
     void setTransparentBackground(bool transparent) {
         m_transparentBackground = transparent;
         setStyleSheet(QString("QTabBar { background: %1; } QToolButton { border: 0; border-radius: 4px; background: #252525; } QToolButton:hover { background: #444444; }")
-            .arg(transparent ? "transparent" : "#1a1a1a"));
+            .arg(transparent ? QStringLiteral("transparent") : browserThemeBackground().color().name()));
         update();
     }
     bool isTabLoading(int index) const {
@@ -92,6 +93,11 @@ public:
     void setTabLoading(int index, bool loading) {
         if (auto *button = tabButton(index, QTabBar::RightSide)) button->setProperty("tabLoading", loading);
         if (loading && isVisible()) m_loadingTimer.start();
+        update();
+    }
+    void setTabClosable(int index, bool closable) {
+        if (auto *button = tabButton(index, QTabBar::RightSide)) button->setEnabled(closable);
+        updateCloseButtons();
         update();
     }
     void addCloseButton(int index, std::function<void()> close) {
@@ -249,7 +255,7 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        if (!m_transparentBackground) painter.fillRect(rect(), QColor("#1a1a1a"));
+        if (!m_transparentBackground) painter.fillRect(rect(), browserThemeBackground().color());
         auto paintTab = [&](int index) {
             painter.save();
             const QRectF box = tabBox(index);
@@ -259,9 +265,8 @@ protected:
             painter.setOpacity(0.75 + 0.25 * selection);
             auto *closeButton = tabButton(index, QTabBar::RightSide);
             const QColor pageColor = closeButton ? closeButton->property("pageBackground").value<QColor>() : QColor();
-            const QColor activeColor = pageColor.isValid() ? pageColor : QColor("#242424");
-            const QColor inactiveColor = pageColor.isValid() ? pageColor.darker(index == m_hover ? 120 : 150)
-                : QColor(index == m_hover ? "#1d1d1d" : "#141414");
+            const QColor activeColor = pageColor.isValid() ? pageColor : browserThemeBackground().color();
+            const QColor inactiveColor = activeColor.darker(index == m_hover ? 120 : 150);
             const QColor surface = blend(inactiveColor, activeColor, selection);
             painter.setBrush(surface);
             painter.drawPath(tabShape(index));
@@ -388,7 +393,7 @@ private:
             auto *button = tabButton(i, QTabBar::RightSide);
             if (!button) continue;
             auto *animation = button->findChild<QVariantAnimation *>("tabCloseHoverAnimation");
-            const qreal target = i == m_hover || (hasFocus() && i == currentIndex()) ? 1 : 0;
+            const qreal target = button->isEnabled() && (i == m_hover || (hasFocus() && i == currentIndex())) ? 1 : 0;
             if (!animation || (animation->state() == QAbstractAnimation::Running && animation->endValue().toReal() == target)) continue;
             animation->stop();
             animation->setStartValue(button->property("reveal").toReal());

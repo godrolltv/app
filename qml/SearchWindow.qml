@@ -954,15 +954,15 @@ Rectangle {
             spacing: 0
 
             Text {
-                text: hotkey.registered
+                text: hotkey.shortcutText.length === 0 ? "None" : hotkey.registered
                     ? hotkey.shortcutText + " to toggle"
                     : hotkey.shortcutText + " unavailable"
                 font.family: searchWindow.mainFont
                 font.pixelSize: 13
-                font.weight: hotkey.registered ? Font.Normal : Font.DemiBold
+                font.weight: hotkey.registered || hotkey.shortcutText.length === 0 ? Font.Normal : Font.DemiBold
                 color: shortcutMouse.containsMouse
                     ? "#ffffff"
-                    : (hotkey.registered ? "#999999" : "#ef6464")
+                    : (hotkey.registered || hotkey.shortcutText.length === 0 ? "#999999" : "#ef6464")
 
                 Behavior on color {
                     ColorAnimation {
@@ -979,7 +979,7 @@ Rectangle {
                     onClicked: searchWindow.changeShortcutRequested()
                 }
 
-                ToolTip.visible: shortcutMouse.containsMouse && !hotkey.registered
+                ToolTip.visible: shortcutMouse.containsMouse && !hotkey.registered && hotkey.shortcutText.length > 0
                 ToolTip.delay: 250
                 ToolTip.text: "This shortcut is unavailable. Click to choose a new one."
             }

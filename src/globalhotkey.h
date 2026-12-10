@@ -38,10 +38,12 @@ public:
     Q_INVOKABLE QString shortcutFromKey(int key, int modifiers) const;
 
 public slots:
+    void clearShortcut();
     bool setShortcut(const QString &shortcut);
     void suspendForShortcutCapture();
     void resumeAfterShortcutCapture();
     void setSettingsFocusSuspended(bool suspended);
+    void setGameSuspended(bool suspended);
 
 signals:
     void activated();
@@ -72,6 +74,7 @@ private:
     bool m_activationPending = false;
     bool m_captureSuspended = false;
     bool m_settingsFocusSuspended = false;
+    bool m_gameSuspended = false;
     bool m_wasRegisteredBeforeSuspension = false;
     QString m_settingsKey;
     bool m_allowModifiedTab = false;

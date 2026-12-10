@@ -60,6 +60,7 @@ BrowserProcessController::BrowserProcessController(QObject *parent) : QObject(pa
                     m_socket = nullptr;
                     m_authenticated = false;
                     m_ready = false;
+                    setVisibility(false, false);
                 }
                 socket->deleteLater();
             });
@@ -123,10 +124,41 @@ bool BrowserProcessController::openWeapon(const QUrl &url) {
         emit errorOccurred("This link cannot be opened in the Godroll.tv app window.");
         return false;
     }
-    return request({{"action", "open"}, {"url", url.toString()}});
+    const bool newTab = std::exchange(m_openNextWeaponInNewTab, false);
+    return request({{"action", "open"}, {"url", url.toString()}, {"newTab", newTab}});
 }
 
 void BrowserProcessController::toggleInventory() { request({{"action", "toggle"}}); }
+
+void BrowserProcessController::setVisibility(bool browser, bool inventory) {
+    if (m_browserVisible == browser && m_inventoryVisible == inventory) return;
+    m_browserVisible = browser;
+    m_inventoryVisible = inventory;
+    emit visibilityChanged();
+}
+
+void BrowserProcessController::hideVisibleInventory() {
+    if (m_ready && m_inventoryVisible) send({{"action", "hide-inventory"}});
+}
+
+void BrowserProcessController::hideBrowser() {
+    // Hiding must never start Chromium or leave a queued open behind it.
+    ++m_focusRequest;
+    for (int i = m_pending.size() - 1; i >= 0; --i) {
+        const auto action = m_pending[i].value("action").toString();
+        if (action == "open" || action == "toggle" || action == "toggle-browser" || action.startsWith("launcher-preview"))
+            m_pending.removeAt(i);
+    }
+    m_userRequested = false;
+    setPreparingForUser(false);
+    if (m_ready) send({{"action", "hide-browser"}});
+}
+
+void BrowserProcessController::toggleBrowser() {
+    if (!m_ready) { request({{"action", "toggle-browser"}}); return; }
+    ++m_focusRequest;
+    send({{"action", "toggle-browser"}});
+}
 
 void BrowserProcessController::beginLauncherPreview() {
     const auto request = ++m_focusRequest;
@@ -188,6 +220,7 @@ void BrowserProcessController::activateLauncher(quint64 request, int attempt) {
 }
 
 void BrowserProcessController::finishLauncherPreview() {
+    m_openNextWeaponInNewTab = false;
     ++m_focusRequest;
     if (m_ready) send({{"action", "launcher-preview-end"}});
 }
@@ -241,7 +274,8 @@ void BrowserProcessController::send(const QJsonObject &command) {
     if (!m_socket || !m_authenticated) return;
 #ifdef Q_OS_WIN
     // Transfer the foreground permission granted by the user's shortcut/click.
-    if (command.value("action") == "open" || command.value("action") == "toggle")
+    if (command.value("action") == "open" || command.value("action") == "toggle" ||
+        command.value("action") == "toggle-browser")
         AllowSetForegroundWindow(DWORD(m_process.processId()));
 #endif
     m_socket->write(packet(command));
@@ -274,7 +308,14 @@ void BrowserProcessController::receive() {
         } else if (message["event"] == "error") {
             if (!m_ready) fail(message["message"].toString());
             else emit errorOccurred(message["message"].toString());
+        } else if (message["event"] == "visibility") {
+            setVisibility(message["browser"].toBool(), message["inventory"].toBool());
         } else if (message["event"] == "state") {
+            if (message.value("action") == "new-weapon-tab") {
+                m_openNextWeaponInNewTab = true;
+                if (m_launcherWindow)
+                    QMetaObject::invokeMethod(m_launcherWindow, "forceShowWindow");
+            }
             if (message.value("action") == "launcher-preview")
                 activateLauncher(message.value("focusRequest").toString().toULongLong());
             emit stateReceived(message);
@@ -283,6 +324,7 @@ void BrowserProcessController::receive() {
 }
 
 void BrowserProcessController::fail(const QString &message) {
+    setVisibility(false, false);
     setPreparingForUser(false);
     m_ready = false;
     m_timeout.stop();
@@ -331,7 +373,23 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
     AppWindowController weaponController(std::move(backends.weapons));
     AppWindowController inventoryController(std::move(backends.inventory));
     auto reply = [&](const QJsonObject &message) { socket.write(packet(message)); };
+    QTimer visibilityReport;
+    visibilityReport.setSingleShot(true);
+    QObject::connect(&visibilityReport, &QTimer::timeout, &socket, [&]() {
+        const bool inv = inventoryVisible();
+        reply({{"event", "visibility"}, {"browser", weaponWindow()->isVisible() || inv}, {"inventory", inv}});
+    });
+    const auto windows = QList<AppWindowBackend *>{weapons, inventory, tabs.get()};
+    for (auto *window : windows) window->setVisibilityHandler([&]() { visibilityReport.start(0); });
+    tabs->setNewWeaponTabHandler([&]() {
+#ifdef Q_OS_WIN
+        const auto launcherPid = DWORD(app.property("browserLauncherPid").toLongLong());
+        if (launcherPid) AllowSetForegroundWindow(launcherPid);
+#endif
+        reply({{"event", "state"}, {"action", "new-weapon-tab"}});
+    });
     bool launcherPreview = false;
+    QList<AppWindowBackend *> hiddenByBrowserToggle;
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &socket, [&](QWindow *) {
         if (launcherPreview && weaponWindow()->isForeground()) {
             launcherPreview = false;
@@ -417,11 +475,55 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                 launcherPreview = false;
             } else if (action == "launcher-preview-detach") {
                 launcherPreview = false;
+            } else if (action == "toggle-browser") {
+                launcherPreview = false;
+                if (tabMode && !tabs->hasInventoryTab()) {
+                    if (tabs->ensureWindow()) {
+                        tabs->openTab(QUrl("https://godroll.tv/my-inventory?source=app"), true);
+                        tabs->showMaximizedAndActivate();
+                    }
+                    continue;
+                }
+                if (!tabMode && !inventory->canRestoreBrowserWindow()) {
+                    inventoryController.showOrOpen();
+                    continue;
+                }
+                const QList<AppWindowBackend *> candidates = tabMode
+                    ? QList<AppWindowBackend *>{tabs.get()}
+                    : QList<AppWindowBackend *>{weapons, inventory};
+                QList<AppWindowBackend *> visible;
+                for (auto *window : candidates)
+                    if (window->isVisible()) visible.append(window);
+                if (!visible.isEmpty()) {
+                    hiddenByBrowserToggle = visible;
+                    // Restore the previously focused window last.
+                    for (auto *window : visible)
+                        if (window->isForeground()) {
+                            hiddenByBrowserToggle.removeOne(window);
+                            hiddenByBrowserToggle.append(window);
+                            break;
+                        }
+                    for (auto *window : visible) window->closeWindow();
+                } else {
+                    const auto restore = hiddenByBrowserToggle.isEmpty() ? candidates : hiddenByBrowserToggle;
+                    hiddenByBrowserToggle.clear();
+                    for (auto *window : restore)
+                        if (candidates.contains(window) && window->canRestoreBrowserWindow())
+                            window->showMaximizedAndActivate();
+                }
+            } else if (action == "hide-inventory") {
+                if (inventoryVisible()) (tabMode ? tabs.get() : inventory)->closeWindow();
+            } else if (action == "hide-browser") {
+                launcherPreview = false;
+                weapons->closeWindow();
+                inventory->closeWindow();
+                tabs->closeWindow();
             } else if (action == "appearance") {
                 weapons->refreshAppearance();
                 inventory->refreshAppearance();
                 tabs->refreshAppearance();
             } else if (action == "reconfigure") {
+                hiddenByBrowserToggle.clear();
                 if (tabMode != browserTabsEnabled()) {
                     launcherPreview = false;
                     weapons->closeWindow();
@@ -441,7 +543,7 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                 const QUrl url(command["url"].toString());
                 if (tabMode) {
                     if (allowedUrl(url) && tabs->ensureWindow()) {
-                        tabs->openTab(url, false);
+                        tabs->openTab(url, false, command.value("newTab").toBool());
                         tabs->showMaximizedAndActivate();
                     } else reportError("The weapon couldn't be opened. Please try again.");
                 } else weaponController.openAppWindow(url);
@@ -465,5 +567,7 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
         }
     });
     socket.connectToServer(server);
-    return app.exec();
+    const int result = app.exec();
+    for (auto *window : windows) window->setVisibilityHandler({});
+    return result;
 }

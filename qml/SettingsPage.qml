@@ -9,7 +9,7 @@ Item {
     readonly property bool shortcuts: currentTab === 2
     readonly property bool browser: currentTab === 1
     property bool showHeading: true
-    signal editShortcut(bool inventory, Item trigger)
+    signal editShortcut(int shortcutType, Item trigger)
 
     readonly property color surfaceColor: "#1a1a1a"
     readonly property color rowColor: "#252525"
@@ -207,13 +207,14 @@ Item {
     component ShortcutButton: Button {
         id: shortcutButton
         property string description: ""
+        property string shortcutText: ""
         property bool unavailable: false
         Layout.fillWidth: true
-        implicitHeight: contentItem.implicitHeight + 24
+        implicitHeight: Math.max(68, contentItem.implicitHeight + 24)
         padding: 12
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
-        Accessible.description: description
+        Accessible.description: description + ". " + (shortcutText.length ? shortcutText : "None") + (unavailable ? ". Unavailable" : "")
         background: Rectangle {
             radius: 8
             color: shortcutButton.down ? "#333333" : (shortcutButton.hovered ? settingsWindow.rowColor : "transparent")
@@ -221,24 +222,55 @@ Item {
             border.color: settingsWindow.accentColor
             Behavior on color { ColorAnimation { duration: 100 } }
         }
-        contentItem: Column {
-            spacing: 5
-            Text {
-                width: parent.width
-                text: shortcutButton.text
-                color: settingsWindow.textColor
-                font.family: settingsWindow.mainFont
-                font.pixelSize: 15
-                font.weight: Font.Medium
-                wrapMode: Text.WordWrap
+        contentItem: RowLayout {
+            spacing: 22
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 5
+                Text {
+                    Layout.fillWidth: true
+                    text: shortcutButton.text
+                    color: settingsWindow.textColor
+                    font.family: settingsWindow.mainFont
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                    wrapMode: Text.WordWrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: shortcutButton.description
+                    color: settingsWindow.secondaryColor
+                    font.family: settingsWindow.mainFont
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
             }
-            Text {
-                width: parent.width
-                text: shortcutButton.description
-                color: shortcutButton.unavailable ? "#ef8c70" : settingsWindow.secondaryColor
-                font.family: settingsWindow.mainFont
-                font.pixelSize: 13
-                wrapMode: Text.WordWrap
+            ColumnLayout {
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                Layout.maximumWidth: shortcutButton.availableWidth * 0.46
+                spacing: 4
+                Label {
+                    Layout.fillWidth: true
+                    text: shortcutButton.shortcutText.length ? shortcutButton.shortcutText : "None"
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.WrapAnywhere
+                    color: shortcutButton.unavailable ? "#ef8c70"
+                        : shortcutButton.hovered ? settingsWindow.accentColor
+                        : shortcutButton.shortcutText.length ? settingsWindow.textColor : settingsWindow.secondaryColor
+                    font.family: settingsWindow.mainFont
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: shortcutButton.unavailable
+                    text: "Unavailable"
+                    horizontalAlignment: Text.AlignRight
+                    color: "#ef8c70"
+                    font.family: settingsWindow.mainFont
+                    font.pixelSize: 12
+                }
             }
         }
     }
@@ -421,24 +453,47 @@ Item {
                     onToggled: searchModel.openInPWA = checked
                 }
 
+                SettingSwitch {
+                    visible: settingsWindow.shortcuts && destinyMonitor.supported
+                    text: "Game-Only Shortcuts"
+                    description: "Enable global shortcuts only while Destiny 2 is running."
+                    checked: destinyMonitor.enabled
+                    onToggled: destinyMonitor.enabled = checked
+                }
+                SettingSwitch {
+                    visible: settingsWindow.shortcuts && destinyMonitor.supported && destinyMonitor.enabled
+                    text: "Allow Weapon Search Outside the Game"
+                    description: "Keep Toggle Launcher available when Destiny 2 is not running."
+                    checked: destinyMonitor.allowLauncherShortcut
+                    onToggled: destinyMonitor.allowLauncherShortcut = checked
+                }
+                ShortcutButton {
+                    id: hideBrowserShortcutButton
+                    visible: settingsWindow.shortcuts
+                    text: "Toggle Browser"
+                    shortcutText: hideBrowserHotkey.shortcutText
+                    unavailable: hideBrowserHotkey.shortcutText.length > 0 && !hideBrowserHotkey.registered
+                    description: "Show or hide browser windows without closing tabs."
+                    onClicked: settingsWindow.editShortcut(2, hideBrowserShortcutButton)
+                }
                 ShortcutButton {
                     id: globalShortcutButton
                     visible: settingsWindow.shortcuts
                     objectName: "globalShortcutButton"
-                    text: "Change Global Shortcut"
-                    unavailable: !hotkey.registered
-                    description: hotkey.shortcutText + (unavailable ? " · Unavailable" : " · Toggle the launcher")
+                    text: "Toggle Launcher"
+                    shortcutText: hotkey.shortcutText
+                    unavailable: hotkey.shortcutText.length > 0 && !hotkey.registered
+                    description: "Show or hide Godroll.tv Launcher."
                     onClicked: settingsWindow.editShortcut(false, globalShortcutButton)
                 }
                 ShortcutButton {
                     id: inventoryShortcutButton
                     visible: settingsWindow.shortcuts
                     objectName: "inventoryShortcutButton"
-                    text: "Change My Inventory shortcut"
+                    text: "My Inventory"
+                    shortcutText: appWindowHotkey.shortcutText
                     unavailable: appWindowHotkey.shortcutText.length > 0 && !appWindowHotkey.registered
-                    description: appWindowHotkey.shortcutText.length === 0
-                        ? "Not assigned · Open My Inventory"
-                        : appWindowHotkey.shortcutText + (unavailable ? " · Unavailable" : " · Open My Inventory")
+                    description: "Open My Inventory, or hide it when already active."
                     onClicked: settingsWindow.editShortcut(true, inventoryShortcutButton)
                 }
 

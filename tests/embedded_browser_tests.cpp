@@ -31,6 +31,7 @@
 #include "browserresize.h"
 #include "browserwindowpreferences.h"
 #include "browserpagecolor.h"
+#include "browsercolors.h"
 #include "browserweaponidentity.h"
 
 namespace {
@@ -52,6 +53,55 @@ BrowserNavigationPolicy testNavigationPolicy(QList<QUrl> *external = nullptr) {
 class EmbeddedBrowserTests : public QObject {
     Q_OBJECT
 private slots:
+    void stickyInventoryPersistsAndSurvivesCloseAll() {
+        LauncherSettings settings;
+        settings.remove("stickyInventoryTab");
+        struct BlockNetwork final : QWebEngineUrlRequestInterceptor {
+            void interceptRequest(QWebEngineUrlRequestInfo &info) override { info.block(true); }
+        } interceptor;
+        for (int pass = 0; pass < 2; ++pass) {
+            auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+            QVERIFY(backends.tabs->ensureWindow());
+            QWidget *window = nullptr;
+            for (auto *candidate : QApplication::topLevelWidgets())
+                if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+            QVERIFY(window);
+            window->findChild<QWebEngineView *>()->page()->profile()->setUrlRequestInterceptor(&interceptor);
+            backends.tabs->openTab(QUrl("https://godroll.tv/my-inventory"), true);
+            backends.tabs->openTab(QUrl("https://godroll.tv/123"), false);
+            auto *tabs = window->findChild<QTabBar *>("browserTabs");
+            QContextMenuEvent event(QContextMenuEvent::Mouse, tabs->tabRect(0).center(), QPoint(20, 20));
+            QApplication::sendEvent(tabs, &event);
+            auto *menu = window->findChild<QMenu *>("browserTabContextMenu");
+            QVERIFY(menu);
+            auto *sticky = menu->findChild<QAction *>("stickyInventoryTab");
+            QVERIFY(sticky);
+            QCOMPARE(sticky->isChecked(), pass == 1);
+            if (pass == 0) sticky->trigger();
+            QVERIFY(!menu->findChild<QAction *>("closeContextTab")->isEnabled());
+            auto *close = qobject_cast<QAbstractButton *>(tabs->tabButton(0, QTabBar::RightSide));
+            QVERIFY(!close->isEnabled());
+            close->click();
+            QCOMPARE(tabs->count(), 2);
+            if (pass == 0) {
+                auto *closeAll = window->findChild<QAbstractButton *>("browserCloseAllTabs");
+                QVERIFY(closeAll);
+                closeAll->click();
+                QCOMPARE(tabs->count(), 1);
+                QVERIFY(backends.tabs->hasInventoryTab());
+            }
+            if (pass == 1) {
+                sticky->trigger();
+                QVERIFY(close->isEnabled());
+                close->click();
+                QCOMPARE(tabs->count(), 1);
+                QVERIFY(!backends.tabs->hasInventoryTab());
+            }
+            delete menu;
+        }
+        settings.remove("stickyInventoryTab");
+    }
+
     void tabContextMenuTargetsClickedViewAndProtectsInventory() {
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
@@ -90,6 +140,7 @@ private slots:
         const QUrl clickedUrl(QString("http://127.0.0.1:%1/111/test-roll?source=app").arg(server.serverPort()));
         clickedView->setUrl(clickedUrl);
         QTRY_COMPARE(clickedView->url(), clickedUrl);
+        QTRY_VERIFY(clickedView->property("tabHasDocument").toBool());
         const auto openMenu = [&](int index) {
             QContextMenuEvent event(QContextMenuEvent::Mouse, tabs->tabRect(index).center(), QPoint(20, 20));
             QApplication::sendEvent(tabs, &event);
@@ -152,6 +203,50 @@ private slots:
         backends.tabs->openTab(QUrl("https://godroll.tv/4276696963"), false);
         QCOMPARE(tabs->count(), 2);
         QCOMPARE(tabs->currentIndex(), 1);
+        backends.tabs->openTab(QUrl("https://godroll.tv/4276696963"), false, true);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->currentIndex(), 2);
+    }
+
+    void stoppingInitialTabLoadClearsSpinnerAndAllowsReload() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        bool serve = false;
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (auto *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+                    socket->readAll();
+                    ++requests;
+                    if (serve) {
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<p>weapon</p>");
+                        socket->disconnectFromHost();
+                    }
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        QVERIFY(backends.tabs->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        const QUrl url(QString("http://127.0.0.1:%1/weapon").arg(server.serverPort()));
+        backends.tabs->openTab(url, false);
+        auto *view = window->findChild<QWebEngineView *>();
+        auto *stack = window->findChild<QStackedWidget *>();
+        QTRY_VERIFY(requests > 0);
+        QCOMPARE(stack->currentWidget()->objectName(), QString("browserInitialLoading"));
+        view->page()->action(QWebEnginePage::Stop)->trigger();
+        QTRY_VERIFY(!backends.tabs->isLoading());
+        QVERIFY(view->page()->action(QWebEnginePage::Reload)->isEnabled());
+        QVERIFY(stack->currentWidget()->objectName() != "browserInitialLoading");
+        serve = true;
+        view->page()->action(QWebEnginePage::Reload)->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(view->property("tabHasDocument").toBool(), 10000);
+        QCOMPARE(stack->currentWidget(), view);
+        QVERIFY(requests >= 2);
     }
 
     void pageColorIsReadOnlyForGodrollAndTracksTheme() {
@@ -179,6 +274,35 @@ private slots:
             return result->second;
         };
         QCOMPARE(browserPageColorResult(evaluate(browserPageColorScript())), QColor(18, 24, 30));
+        const auto readTheme = [&]() {
+            return browserPageColorResult(evaluate(browserThemeAndPageColorScript()).toMap().value("theme"));
+        };
+        QVERIFY(!readTheme().isValid()); // A route's body color alone is not a theme preference.
+        evaluate("document.documentElement.dataset.theme='warp'; document.documentElement.style.setProperty('--color-bg-rgb','12, 11, 21')");
+        const QColor theme = readTheme();
+        QCOMPARE(theme, QColor("#0c0b15"));
+        BrowserThemeBackground firstRun;
+        firstRun.remember(theme);
+        BrowserThemeBackground nextRun;
+        QCOMPARE(nextRun.color(), theme);
+        QVERIFY(!nextRun.remember(QColor()));
+        QCOMPARE(BrowserThemeBackground().color(), theme);
+        {
+            browserThemeBackground().remember(theme);
+            auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+            QVERIFY(backends.tabs->ensureWindow());
+            QWidget *window = nullptr;
+            for (auto *candidate : QApplication::topLevelWidgets())
+                if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+            QVERIFY(window);
+            window->findChild<QWebEngineView *>()->page()->profile()->setUrlRequestInterceptor(&interceptor);
+            backends.tabs->openTab(QUrl("https://godroll.tv/123"), false);
+            backends.tabs->openTab(QUrl("https://godroll.tv/456"), false);
+            const auto views = window->findChildren<QWebEngineView *>();
+            QVERIFY(views.size() >= 2);
+            for (auto *view : views) QCOMPARE(view->page()->backgroundColor(), theme);
+            QVERIFY(window->findChild<QWidget *>("browserInitialLoading")->styleSheet().contains(theme.name()));
+        }
         evaluate("document.body.style.backgroundColor = 'rgb(32,40,48)'");
         QCOMPARE(browserPageColorResult(evaluate(browserPageColorScript())), QColor(32, 40, 48));
         evaluate("document.body.style.backgroundColor = 'transparent'");

@@ -98,7 +98,7 @@ Window {
             Qt.callLater(function() { root.forceShowWindow() })
         }
 
-        if (!hotkey.registered) {
+        if (!hotkey.registered && hotkey.shortcutText.length > 0) {
             Qt.callLater(function() {
                 root.forceShowWindow()
                 shortcutDialog.openDialog(true)
@@ -485,9 +485,9 @@ Window {
         anchors.centerIn: parent
         z: 100
         enabled: !shortcutDialog.visible && !updateDialog.visible && !updateErrorDialog.visible
-        onEditShortcutRequested: function(inventory, trigger) {
+        onEditShortcutRequested: function(shortcutType, trigger) {
             root.shortcutTrigger = trigger
-            shortcutDialog.openDialog(false, inventory)
+            shortcutDialog.openDialog(false, shortcutType)
         }
         onClosed: searchWindowComponent.refocusOnly()
     }

@@ -18,6 +18,37 @@ private slots:
         qunsetenv("GODROLL_TEST_BROWSER_FAIL_PREPARE");
     }
 
+    void hideCancelsPendingOpenWithoutStartingOrShowingBrowser() {
+        BrowserProcessController browser;
+        browser.hideBrowser();
+        QCOMPARE(browser.processId(), qint64(0));
+        qputenv("GODROLL_TEST_BROWSER_DELAY_MS", "600");
+        QJsonObject state;
+        connect(&browser, &BrowserProcessController::stateReceived, this,
+                [&](const QJsonObject &value) { state = value; });
+        browser.toggleInventory();
+        QVERIFY(browser.isPreparingForUser());
+        browser.hideBrowser();
+        QVERIFY(!browser.isPreparingForUser());
+        QTRY_VERIFY_WITH_TIMEOUT(browser.isReady(), 15000);
+        QTRY_VERIFY(state.contains("inventoryVisible"));
+        QVERIFY(!state["inventoryVisible"].toBool());
+        QVERIFY(!state["weaponsVisible"].toBool());
+        browser.shutdown();
+    }
+
+    void inventoryHideShortcutNeverOpensOrRestoresBrowser() {
+        BrowserProcessController browser;
+        browser.hideVisibleInventory();
+        QCOMPARE(browser.processId(), qint64(0));
+        browser.toggleInventory();
+        QTRY_VERIFY_WITH_TIMEOUT(browser.browserVisible() && browser.inventoryVisible(), 15000);
+        browser.hideVisibleInventory();
+        browser.hideVisibleInventory(); // repeat before the helper acknowledges the hide
+        QTRY_VERIFY_WITH_TIMEOUT(!browser.browserVisible() && !browser.inventoryVisible(), 5000);
+        QVERIFY(browser.isReady());
+    }
+
     void preparationFailureClearsWaitingWithoutOpeningWindows() {
         qputenv("GODROLL_TEST_BROWSER_FAIL_PREPARE", "1");
         BrowserProcessController browser;

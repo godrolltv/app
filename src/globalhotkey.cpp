@@ -53,7 +53,7 @@ GlobalHotkey::GlobalHotkey(const QString &settingsKey, const QString &defaultSho
     LauncherSettings settings;
     QString savedShortcut = settings.value(m_settingsKey, defaultShortcut).toString();
     QKeySequence sequence(savedShortcut, QKeySequence::PortableText);
-    if (sequence.isEmpty()) {
+    if (sequence.isEmpty() && !savedShortcut.isEmpty()) {
         sequence = QKeySequence(defaultShortcut, QKeySequence::PortableText);
     }
     m_shortcutText = sequence.toString(QKeySequence::NativeText);
@@ -157,7 +157,7 @@ void GlobalHotkey::unregisterHotkey()
 
 void GlobalHotkey::queueActivation()
 {
-    if (m_activationPending || !m_registered || m_captureSuspended || m_settingsFocusSuspended)
+    if (m_activationPending || !m_registered || m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended)
         return;
 
     // Return from the OS hotkey callback before initializing Chromium. Keep
@@ -165,7 +165,7 @@ void GlobalHotkey::queueActivation()
     m_activationPending = true;
     QMetaObject::invokeMethod(this, [this]() {
         QPointer<GlobalHotkey> alive(this);
-        if (m_registered && !m_captureSuspended && !m_settingsFocusSuspended)
+        if (m_registered && !m_captureSuspended && !m_settingsFocusSuspended && !m_gameSuspended)
             emit activated();
         if (alive)
             m_activationPending = false;
@@ -285,6 +285,18 @@ QString GlobalHotkey::shortcutFromKey(int key, int modifiers) const
         .toString(QKeySequence::PortableText);
 }
 
+void GlobalHotkey::clearShortcut()
+{
+    unregisterHotkey();
+    m_wasRegisteredBeforeSuspension = false;
+    m_activationPending = false;
+    m_shortcutText.clear();
+    m_lastErrorMessage.clear();
+    LauncherSettings settings;
+    settings.setValue(m_settingsKey, QString());
+    emit shortcutChanged();
+}
+
 bool GlobalHotkey::setShortcut(const QString &shortcut)
 {
 #ifdef Q_OS_WIN
@@ -309,7 +321,7 @@ bool GlobalHotkey::setShortcut(const QString &shortcut)
         QString message = m_lastErrorMessage;
         if (hadWorkingShortcut && !previousSequence.isEmpty()) {
             registerSequence(previousSequence);
-            if (m_captureSuspended || m_settingsFocusSuspended)
+            if (m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended)
                 UnregisterHotKey(nullptr, m_hotkeyId);
         }
         emit registrationFailed(message);
@@ -317,7 +329,7 @@ bool GlobalHotkey::setShortcut(const QString &shortcut)
     }
 
     m_shortcutText = requestedText;
-    if (m_captureSuspended || m_settingsFocusSuspended) {
+    if (m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended) {
         UnregisterHotKey(nullptr, m_hotkeyId);
         m_wasRegisteredBeforeSuspension = true;
     }
@@ -348,13 +360,18 @@ void GlobalHotkey::setSettingsFocusSuspended(bool suspended)
     setSuspension(m_settingsFocusSuspended, suspended);
 }
 
+void GlobalHotkey::setGameSuspended(bool suspended)
+{
+    setSuspension(m_gameSuspended, suspended);
+}
+
 void GlobalHotkey::setSuspension(bool &reason, bool suspended)
 {
     if (reason == suspended)
         return;
-    const bool wasSuspended = m_captureSuspended || m_settingsFocusSuspended;
+    const bool wasSuspended = m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended;
     reason = suspended;
-    const bool isSuspended = m_captureSuspended || m_settingsFocusSuspended;
+    const bool isSuspended = m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended;
     if (wasSuspended == isSuspended)
         return;
 #ifdef Q_OS_WIN
@@ -469,7 +486,7 @@ bool GlobalHotkey::nativeEventFilter(const QByteArray &eventType, void *message,
         
         if (msg->message == WM_HOTKEY) {
             if (msg->wParam == m_hotkeyId) {
-                if (m_captureSuspended || m_settingsFocusSuspended)
+                if (m_captureSuspended || m_settingsFocusSuspended || m_gameSuspended)
                     return true;
                 qDebug() << "Hotkey pressed!";
                 queueActivation();

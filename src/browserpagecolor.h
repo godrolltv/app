@@ -59,3 +59,16 @@ inline QColor browserPageColorResult(const QVariant &value) {
     }
     return QColor(channels[0].toInt(), channels[1].toInt(), channels[2].toInt());
 }
+
+inline QString browserThemeAndPageColorScript() {
+    // Only an explicit Godroll theme token is persisted. A loading page,
+    // OAuth screen, or route-specific body color is not a new preference.
+    return QStringLiteral(R"JS((() => {
+        if (location.origin !== 'https://godroll.tv') return null;
+        const root = document.documentElement;
+        const token = getComputedStyle(root).getPropertyValue('--color-bg-rgb').trim();
+        const theme = root.dataset.theme && /^\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}$/.test(token)
+            ? token.split(',').map(Number) : null;
+        return {theme, page: theme || %1};
+    })())JS").arg(browserPageColorScript());
+}

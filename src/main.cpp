@@ -25,6 +25,7 @@
 #include <memory>
 #include "weaponsearchmodel.h"
 #include "globalhotkey.h"
+#include "destinymonitor.h"
 #include "appwindowcontroller.h"
 #include "browserlauncher.h"
 #include "embeddedbrowserwindow.h"
@@ -419,9 +420,25 @@ int main(int argc, char *argv[])
     setBootStage("Setting up your keyboard shortcut...");
     GlobalHotkey hotkey;
     GlobalHotkey appWindowHotkey("appWindowShortcut", QString(), true);
+    GlobalHotkey hideBrowserHotkey("hideBrowserShortcut", QString(), true);
+    DestinyMonitor destinyMonitor;
+    BrowserProcessController browserProcess;
+    const auto applyGameShortcutPolicy = [&]() {
+        const bool paused = destinyMonitor.shortcutsPaused();
+        hotkey.setGameSuspended(paused && !destinyMonitor.allowLauncherShortcut());
+        appWindowHotkey.setGameSuspended(paused && !browserProcess.inventoryVisible());
+        hideBrowserHotkey.setGameSuspended(paused && !browserProcess.browserVisible());
+    };
+    QObject::connect(&destinyMonitor, &DestinyMonitor::changed, &hotkey, applyGameShortcutPolicy);
+    QObject::connect(&browserProcess, &BrowserProcessController::visibilityChanged, &hotkey, applyGameShortcutPolicy);
+    applyGameShortcutPolicy();
     std::unique_ptr<BrowserPreparingWindow> browserPreparing;
     QPointer<QQuickWindow> browserPreparingOwner;
-    BrowserProcessController browserProcess;
+    QObject::connect(&hideBrowserHotkey, &GlobalHotkey::activated,
+                     &browserProcess, [&]() {
+        if (!destinyMonitor.shortcutsPaused()) browserProcess.toggleBrowser();
+        else if (browserProcess.browserVisible()) browserProcess.hideBrowser();
+    });
     QObject::connect(&searchModel, &WeaponSearchModel::weaponSelected,
                      &browserProcess, &BrowserProcessController::detachLauncherPreview);
     QObject::connect(&browserProcess, &BrowserProcessController::preparingChanged,
@@ -450,7 +467,10 @@ int main(int argc, char *argv[])
         else
             searchModel.openPage(QUrl("https://godroll.tv/my-inventory?source=app"));
     };
-    QObject::connect(&appWindowHotkey, &GlobalHotkey::activated, &browserProcess, openInventory);
+    QObject::connect(&appWindowHotkey, &GlobalHotkey::activated, &browserProcess, [&]() {
+        if (destinyMonitor.shortcutsPaused()) browserProcess.hideVisibleInventory();
+        else openInventory();
+    });
     QObject::connect(&trayIcon, &TrayIcon::inventoryRequested, &browserProcess, openInventory);
     auto updateAppWindowHotkeyStatus = [&trayIcon, &appWindowHotkey]() {
         trayIcon.setAppWindowHotkeyStatus(appWindowHotkey.shortcutText(), appWindowHotkey.isRegistered());
@@ -582,6 +602,8 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("searchModel", &searchModel);
     engine.rootContext()->setContextProperty("hotkey", &hotkey);
     engine.rootContext()->setContextProperty("appWindowHotkey", &appWindowHotkey);
+    engine.rootContext()->setContextProperty("hideBrowserHotkey", &hideBrowserHotkey);
+    engine.rootContext()->setContextProperty("destinyMonitor", &destinyMonitor);
     engine.rootContext()->setContextProperty("trayIcon", &trayIcon);
     engine.rootContext()->setContextProperty("weaponLoader", &weaponLoader);
     engine.rootContext()->setContextProperty("updateChecker", &updateChecker);

@@ -21,6 +21,7 @@ Rectangle {
     property bool closing: false
     property var shortcutController: hotkey
     property bool appWindowMode: false
+    property bool hideBrowserMode: false
     signal closed()
 
     function validateSelection() {
@@ -37,12 +38,14 @@ Rectangle {
     function openDialog(isUnavailable, forAppWindow) {
         if (visible)
             return
-        appWindowMode = !!forAppWindow
-        shortcutController = appWindowMode ? appWindowHotkey : hotkey
+        hideBrowserMode = forAppWindow === 2
+        appWindowMode = !hideBrowserMode && !!forAppWindow
+        shortcutController = hideBrowserMode ? hideBrowserHotkey : (appWindowMode ? appWindowHotkey : hotkey)
         closing = false
         unavailableMode = isUnavailable && shortcutController.shortcutText.length > 0
         hotkey.suspendForShortcutCapture()
         appWindowHotkey.suspendForShortcutCapture()
+        hideBrowserHotkey.suspendForShortcutCapture()
         selectedShortcut = shortcutController.shortcutText
         validateSelection()
         visible = true
@@ -76,6 +79,7 @@ Rectangle {
             shortcutDialog.closing = false
             hotkey.resumeAfterShortcutCapture()
             appWindowHotkey.resumeAfterShortcutCapture()
+            hideBrowserHotkey.resumeAfterShortcutCapture()
             shortcutDialog.closed()
         }
     }
@@ -106,7 +110,9 @@ Rectangle {
 
                 Text {
                     Layout.fillWidth: true
-                    text: shortcutDialog.appWindowMode
+                    text: shortcutDialog.hideBrowserMode
+                        ? (shortcutDialog.unavailableMode ? "Toggle Browser Shortcut Unavailable" : "Change Toggle Browser Shortcut")
+                        : shortcutDialog.appWindowMode
                         ? (shortcutDialog.unavailableMode ? "My Inventory Shortcut Unavailable" : "Change My Inventory shortcut")
                         : (shortcutDialog.unavailableMode ? "Global Shortcut Unavailable" : "Change Global Shortcut")
                     wrapMode: Text.WordWrap
@@ -120,6 +126,8 @@ Rectangle {
                     Layout.fillWidth: true
                     text: shortcutDialog.unavailableMode
                         ? "Your saved shortcut is already being used. You can choose a new one below."
+                        : shortcutDialog.hideBrowserMode
+                            ? "Show or hide Godroll.tv Browser windows without closing tabs or toggling the launcher."
                         : (shortcutDialog.appWindowMode
                             ? "Bring My Inventory to the front, or close it when already active."
                             : "Choose the shortcut that toggles Godroll.tv Launcher.")
@@ -159,6 +167,14 @@ Rectangle {
                 Behavior on border.color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
 
+            Keys.priority: Keys.BeforeItem
+            Keys.onShortcutOverride: function(event) {
+                // Keep modified Tab chords in the recorder instead of focus navigation.
+                if (event.key === Qt.Key_Backtab ||
+                    (event.key === Qt.Key_Tab && (event.modifiers &
+                        (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0))
+                    event.accepted = true
+            }
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Escape) {
                     event.accepted = true
@@ -166,14 +182,16 @@ Rectangle {
                     return
                 }
                 if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                    const modifiedTab = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0
-                    if (!shortcutDialog.appWindowMode || !modifiedTab) {
+                    const modifiedTab = event.key === Qt.Key_Backtab ||
+                        (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0
+                    if (!modifiedTab) {
                         event.accepted = false
                         return
                     }
                 }
                 event.accepted = true
-                const captured = shortcutDialog.shortcutController.shortcutFromKey(event.key, event.modifiers)
+                const modifiers = event.key === Qt.Key_Backtab ? event.modifiers | Qt.ShiftModifier : event.modifiers
+                const captured = shortcutDialog.shortcutController.shortcutFromKey(event.key, modifiers)
                 if (captured.length === 0)
                     return
                 shortcutDialog.selectedShortcut = captured
@@ -207,6 +225,38 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
+
+            Button {
+                id: clearShortcutButton
+                text: "Clear"
+                Layout.preferredWidth: 90
+                Layout.preferredHeight: 40
+                enabled: shortcutDialog.shortcutController.shortcutText.length > 0
+                focusPolicy: Qt.StrongFocus
+                hoverEnabled: true
+                onClicked: {
+                    shortcutDialog.shortcutController.clearShortcut()
+                    shortcutDialog.closeDialog()
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: "transparent"
+                    border.width: clearShortcutButton.visualFocus ? 2 : 0
+                    border.color: "#09d7d0"
+                    Behavior on border.color { ColorAnimation { duration: 120 } }
+                }
+                contentItem: Text {
+                    text: clearShortcutButton.text
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    font.family: shortcutDialog.mainFont
+                    font.pixelSize: 14
+                    font.underline: true
+                    color: !clearShortcutButton.enabled ? "#888888"
+                        : clearShortcutButton.hovered || clearShortcutButton.visualFocus ? "#09d7d0" : "white"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
+            }
 
             Item { Layout.fillWidth: true }
 
