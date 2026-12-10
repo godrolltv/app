@@ -76,7 +76,8 @@ private slots:
             QVERIFY(menu);
             auto *sticky = menu->findChild<QAction *>("stickyInventoryTab");
             QVERIFY(sticky);
-            QCOMPARE(sticky->isChecked(), pass == 1);
+            QCOMPARE(sticky->text(), pass == 1 ? QStringLiteral("Unpin") : QStringLiteral("Pin"));
+            QVERIFY(!sticky->icon().pixmap(24, 24).isNull());
             if (pass == 0) sticky->trigger();
             QVERIFY(!menu->findChild<QAction *>("closeContextTab")->isEnabled());
             auto *close = qobject_cast<QAbstractButton *>(tabs->tabButton(0, QTabBar::RightSide));

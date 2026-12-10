@@ -105,6 +105,7 @@ qt_add_qml_module(GodrollLauncher
         resources/lucide/x.svg
         resources/lucide/square.svg
         resources/lucide/pin.svg
+        resources/lucide/pin-off.svg
         resources/lucide/scissors.svg
         resources/lucide/copy.svg
         resources/lucide/clipboard-paste.svg
@@ -192,6 +193,7 @@ if(BUILD_TESTING)
               resources/lucide/x.svg
               resources/lucide/square.svg
               resources/lucide/pin.svg
+              resources/lucide/pin-off.svg
               resources/lucide/scissors.svg
               resources/lucide/copy.svg
               resources/lucide/clipboard-paste.svg

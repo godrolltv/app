@@ -846,12 +846,12 @@ public:
         addBulkClose("Close Tabs to the Right", "closeRightContextTabs", true);
         if (target->property("inventoryTab").toBool()) {
             menu->addSeparator();
-            auto *sticky = menu->addAction(browserMenuIcon("pin"), "Pin");
+            auto *sticky = menu->addAction(browserMenuIcon(m_stickyInventory ? "pin-off" : "pin"),
+                                           m_stickyInventory ? "Unpin" : "Pin");
             sticky->setIconVisibleInMenu(true);
             sticky->setObjectName("stickyInventoryTab");
-            sticky->setCheckable(true);
-            sticky->setChecked(m_stickyInventory);
-            connect(sticky, &QAction::toggled, menu, [this, target, close](bool enabled) {
+            connect(sticky, &QAction::triggered, menu, [this, target, close]() {
+                const bool enabled = !m_stickyInventory;
                 m_stickyInventory = enabled;
                 LauncherSettings settings;
                 settings.setValue("stickyInventoryTab", enabled);
