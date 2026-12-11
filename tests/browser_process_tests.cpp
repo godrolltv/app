@@ -16,6 +16,82 @@ private slots:
     void cleanup() {
         qunsetenv("GODROLL_TEST_BROWSER_DELAY_MS");
         qunsetenv("GODROLL_TEST_BROWSER_FAIL_PREPARE");
+        qunsetenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT");
+    }
+
+    void windowsVersionDoesNotFallBackToUnsupportedWindows8() {
+#ifdef Q_OS_WIN
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+#pragma warning(push)
+#pragma warning(disable: 4996)
+        QVERIFY(GetVersionExW(&version));
+#pragma warning(pop)
+        // A missing supportedOS manifest makes Chromium's UA initialization
+        // see Windows 8 and hit an unconditional breakpoint before ready.
+        QVERIFY2(version.dwMajorVersion >= 10, "Missing Windows 10/11 application manifest");
+#endif
+    }
+
+    void startupCrashRecoversAndDeliversPendingInventoryOnce() {
+        qputenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT", "1");
+        BrowserProcessController browser;
+        QSignalSpy errors(&browser, &BrowserProcessController::errorOccurred);
+        browser.toggleInventory();
+        QTRY_VERIFY_WITH_TIMEOUT(browser.isReady(), 15000);
+        QTRY_VERIFY(browser.inventoryVisible());
+        QVERIFY(!browser.isPreparingForUser());
+        QCOMPARE(errors.count(), 0);
+        QFile log(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/diagnostics/browser-stderr.log");
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QVERIFY(log.readAll().contains("Simulated browser initialization failure"));
+    }
+
+    void repeatedStartupCrashesStopAndExplicitRequestCanRetry() {
+        qputenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT", "10");
+        QFile log(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/diagnostics/browser-stderr.log");
+        const auto previousLogSize = log.size();
+        BrowserProcessController browser;
+        QSignalSpy errors(&browser, &BrowserProcessController::errorOccurred);
+        browser.toggleInventory();
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 15000);
+        QCOMPARE(browser.processId(), qint64(0));
+        QVERIFY(!browser.isPreparingForUser());
+        QVERIFY(!browser.isReady());
+        QTest::qWait(1800);
+        QCOMPARE(browser.processId(), qint64(0));
+        QCOMPARE(errors.count(), 1);
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QVERIFY(log.seek(previousLogSize));
+        QCOMPARE(log.readAll().count("Simulated browser initialization failure"), 3);
+        qunsetenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT");
+        browser.toggleInventory();
+        QTRY_VERIFY_WITH_TIMEOUT(browser.inventoryVisible(), 15000);
+    }
+
+    void shutdownDuringRecoveryNeverRestartsHelper() {
+        qputenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT", "1");
+        BrowserProcessController browser;
+        browser.toggleInventory();
+        QTRY_VERIFY(browser.processId() > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(browser.processId(), qint64(0), 5000);
+        browser.shutdown();
+        QTest::qWait(1200);
+        QCOMPARE(browser.processId(), qint64(0));
+        QVERIFY(!browser.isPreparingForUser());
+    }
+
+    void hidingDuringRecoveryCancelsQueuedNavigation() {
+        qputenv("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT", "1");
+        BrowserProcessController browser;
+        browser.toggleInventory();
+        QTRY_VERIFY(browser.processId() > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(browser.processId(), qint64(0), 5000);
+        browser.hideBrowser();
+        QTRY_VERIFY_WITH_TIMEOUT(browser.isReady(), 15000);
+        QVERIFY(!browser.inventoryVisible());
+        QVERIFY(!browser.browserVisible());
+        QVERIFY(!browser.isPreparingForUser());
     }
 
     void hideCancelsPendingOpenWithoutStartingOrShowingBrowser() {

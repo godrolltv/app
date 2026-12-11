@@ -7,6 +7,10 @@
 #include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QIcon>
+#include <QProcessEnvironment>
+#include <QFileInfo>
+#include <cstdio>
+#include <cstdlib>
 #include <QJsonDocument>
 #include <QUuid>
 #include <QWindow>
@@ -31,8 +35,15 @@ BrowserProcessController::BrowserProcessController(QObject *parent) : QObject(pa
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(20000);
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
-    m_process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    // A startup-launched GUI process may have no usable stderr handle. Give
+    // Chromium a real pipe and retain its diagnostics instead of forwarding it.
+    m_process.setProcessChannelMode(QProcess::SeparateChannels);
     m_process.setStandardOutputFile(QProcess::nullDevice());
+    connect(&m_process, &QProcess::readyReadStandardError, this, &BrowserProcessController::captureStandardError);
+    m_recoveryTimer.setSingleShot(true);
+    connect(&m_recoveryTimer, &QTimer::timeout, this, [this]() {
+        if (!m_stopping) start();
+    });
 #ifdef Q_OS_WIN
     connect(&m_process, &QProcess::started, this, [this]() {
         if (m_job) CloseHandle(m_job);
@@ -67,23 +78,21 @@ BrowserProcessController::BrowserProcessController(QObject *parent) : QObject(pa
         }
     });
     connect(&m_timeout, &QTimer::timeout, this, [this]() {
-        fail("The in-app browser is taking too long to start. Please try again.");
+        m_timedOut = true;
+        writeFocusTrace("browser.start-timeout", {{"attempt", m_recoveryAttempt}});
         m_process.kill();
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            fail("The in-app browser couldn't start. Please try again or use your browser.");
+        writeFocusTrace("browser.process-error", {{"error", int(error)}, {"message", m_process.errorString()}});
+        // FailedToStart does not emit finished; use the same bounded cleanup.
+        if (error == QProcess::FailedToStart) recover(-1, QProcess::CrashExit);
     });
-    connect(&m_process, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+    connect(&m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        captureStandardError();
 #ifdef Q_OS_WIN
         if (m_job) { CloseHandle(m_job); m_job = nullptr; }
 #endif
-        if (!m_stopping)
-            fail("The in-app browser closed unexpectedly. Open it again to retry.");
-        m_ready = false;
-        m_timeout.stop();
-        m_server.close();
-        if (m_socket) m_socket->abort();
+        recover(code, status);
     });
 }
 
@@ -101,11 +110,14 @@ BrowserProcessController::~BrowserProcessController() {
 }
 
 bool BrowserProcessController::start() {
+    if (m_recoveryTimer.isActive()) return true;
     if (m_process.state() != QProcess::NotRunning) return !m_failed;
-    if (m_socket) { auto *socket = m_socket.data(); socket->abort(); socket->deleteLater(); m_socket = nullptr; }
+    if (m_socket) { auto *socket = m_socket.data(); m_socket = nullptr; socket->disconnect(this); socket->abort(); socket->deleteLater(); }
     m_server.close();
     m_input.clear();
     m_authenticated = m_ready = m_stopping = m_failed = false;
+    m_timedOut = false;
+    m_healthySince.invalidate();
     m_token = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString name = "godroll-browser-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!m_server.listen(name)) {
@@ -113,6 +125,15 @@ bool BrowserProcessController::start() {
         return false;
     }
     m_timeout.start();
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("QT_FORCE_STDERR_LOGGING", "1");
+    auto flags = environment.value("QTWEBENGINE_CHROMIUM_FLAGS");
+    flags += " --enable-logging=stderr";
+    environment.insert("QTWEBENGINE_CHROMIUM_FLAGS", flags.trimmed());
+    environment.insert("GODROLL_BROWSER_RECOVERY_ATTEMPT", QString::number(m_recoveryAttempt));
+    m_process.setProcessEnvironment(environment);
+    m_process.setWorkingDirectory(QCoreApplication::applicationDirPath());
+    writeFocusTrace("browser.start", {{"attempt", m_recoveryAttempt}});
     m_process.start(QCoreApplication::applicationFilePath(), {"--browser-host", name, m_token});
     return true;
 }
@@ -255,6 +276,8 @@ void BrowserProcessController::refreshWindowAppearance() {
 }
 
 bool BrowserProcessController::request(const QJsonObject &command) {
+    // A new explicit request may start a new bounded recovery cycle.
+    if (m_failed && m_process.state() == QProcess::NotRunning) m_recoveryAttempt = 0;
     m_userRequested = true;
     if (!start() || m_failed || m_stopping) return false;
     if (m_ready) send(command);
@@ -300,6 +323,8 @@ void BrowserProcessController::receive() {
         } else if (message["event"] == "ready") {
             m_timeout.stop();
             m_ready = true;
+            m_healthySince.start();
+            writeFocusTrace("browser.ready", {{"attempt", m_recoveryAttempt}});
             setPreparingForUser(false);
             if (m_stopping) return;
             const auto pending = std::exchange(m_pending, {});
@@ -323,7 +348,58 @@ void BrowserProcessController::receive() {
     }
 }
 
+void BrowserProcessController::captureStandardError() {
+    const auto output = m_process.readAllStandardError();
+    if (output.isEmpty()) return;
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/diagnostics";
+    if (!QDir().mkpath(directory)) return;
+    const auto path = directory + "/browser-stderr.log";
+    // Bound disk usage across repeated crashes, retaining one previous segment.
+    if (QFileInfo(path).size() + output.size() > 2 * 1024 * 1024) {
+        QFile::remove(path + ".1");
+        QFile::rename(path, path + ".1");
+    }
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+        file.write((QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) +
+                    " attempt=" + QString::number(m_recoveryAttempt) + "\n").toUtf8());
+        file.write(output.right(2 * 1024 * 1024));
+        file.write("\n");
+    }
+}
+
+void BrowserProcessController::recover(int exitCode, QProcess::ExitStatus status) {
+    writeFocusTrace("browser.exited", {{"exitCode", exitCode}, {"exitStatus", int(status)},
+        {"wasReady", m_healthySince.isValid()}, {"attempt", m_recoveryAttempt}, {"timedOut", m_timedOut}, {"stopping", m_stopping}});
+    const bool wasHealthy = m_healthySince.isValid() && m_healthySince.elapsed() >= 30000;
+    ++m_focusRequest; // Discard delayed activation callbacks from the dead host.
+    m_ready = m_authenticated = false;
+    m_timeout.stop();
+    m_server.close();
+    if (m_socket) {
+        auto *socket = m_socket.data();
+        m_socket = nullptr;
+        socket->disconnect(this);
+        socket->abort();
+        socket->deleteLater();
+    }
+    m_input.clear();
+    setVisibility(false, false);
+    if (m_stopping || m_failed) return;
+    if (wasHealthy) m_recoveryAttempt = 0;
+    if (m_recoveryAttempt >= 2) {
+        fail("Godroll.tv Browser couldn't start after several attempts. Please try again, or turn it off in Settings to use your default browser.");
+        return;
+    }
+    ++m_recoveryAttempt;
+    writeFocusTrace("browser.recovery-scheduled", {{"attempt", m_recoveryAttempt}});
+    // Pending startup commands survive. Already executed navigations are never
+    // replayed (they may contain form submissions or authentication redirects).
+    m_recoveryTimer.start(m_recoveryAttempt * 500);
+}
+
 void BrowserProcessController::fail(const QString &message) {
+    m_recoveryTimer.stop();
     setVisibility(false, false);
     setPreparingForUser(false);
     m_ready = false;
@@ -336,6 +412,7 @@ void BrowserProcessController::fail(const QString &message) {
 void BrowserProcessController::shutdown() {
     if (m_stopping) return;
     m_stopping = true;
+    m_recoveryTimer.stop();
     setPreparingForUser(false);
     m_timeout.stop();
     m_pending.clear();
@@ -352,6 +429,23 @@ void BrowserProcessController::setPreparingForUser(bool preparing) {
 
 int runBrowserHost(QApplication &app, const QString &server, const QString &token) {
     if (server.isEmpty() || token.isEmpty()) return 2;
+#ifdef Q_OS_WIN
+    OSVERSIONINFOW windowsVersion{};
+    windowsVersion.dwOSVersionInfoSize = sizeof(windowsVersion);
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#endif
+    // Deliberately inspect the manifested API Chromium relies on, not only Qt's
+    // real OS version: their disagreement was the startup crash's root cause.
+    const bool windowsVersionAvailable = GetVersionExW(&windowsVersion);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    writeFocusTrace("browser.windows-version", {{"available", windowsVersionAvailable},
+        {"major", int(windowsVersion.dwMajorVersion)}, {"minor", int(windowsVersion.dwMinorVersion)},
+        {"build", int(windowsVersion.dwBuildNumber)}});
+#endif
     // QPA appends an explicitly set display name to native window captions.
     // Browser windows must display the HTML title without a launcher suffix.
     // Keep applicationName unchanged for existing profile and settings paths.
@@ -432,7 +526,22 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                 app.setProperty("browserLauncherPid", command.value("launcherPid").toInteger());
                 preparing = true;
                 auto initialize = [&]() {
+                    writeFocusTrace("browser.prepare-begin");
+#ifdef Q_OS_WIN
+                    if (windowsVersionAvailable && windowsVersion.dwMajorVersion < 10) {
+                        reportError("Godroll.tv Browser requires Windows 10 or later. If you're already using it, turn off Windows compatibility mode for the launcher and restart it.");
+                        socket.flush();
+                        app.quit();
+                        return;
+                    }
+#endif
 #ifdef GODROLL_TEST_SETTINGS
+                    const int failCount = qEnvironmentVariableIntValue("GODROLL_TEST_BROWSER_CRASH_PREPARE_COUNT");
+                    if (qEnvironmentVariableIntValue("GODROLL_BROWSER_RECOVERY_ATTEMPT") < failCount) {
+                        std::fprintf(stderr, "Simulated browser initialization failure\n");
+                        std::fflush(stderr);
+                        std::_Exit(42);
+                    }
                     if (qEnvironmentVariableIntValue("GODROLL_TEST_BROWSER_FAIL_PREPARE") == 1) {
                         reportError("The in-app browser couldn't start. Please try again.");
                         socket.flush();
@@ -454,6 +563,7 @@ int runBrowserHost(QApplication &app, const QString &server, const QString &toke
                         if (!tabs->ensureWindow()) { reportError("The browser couldn't start. Please try again."); app.quit(); return; }
                         tabs->navigate(QUrl("about:blank"));
                     }
+                    writeFocusTrace("browser.prepare-created");
                     prepared.start();
                 };
 #ifdef GODROLL_TEST_SETTINGS

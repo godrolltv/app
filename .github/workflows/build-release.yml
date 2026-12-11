@@ -185,11 +185,7 @@ jobs:
 
           ### Changes in This Version
 
-          - Added **Game-Only Shortcuts** to limit global shortcuts to when Destiny 2 is running. Enable **Allow Weapon Search Outside the Game** to keep weapon search available.
-          - Added a **Toggle Browser** shortcut to show or hide the browser without closing your tabs.
-          - Added a **Pin** option to the **My Inventory** tab's right-click menu to prevent accidental closure.
-          - Added Community Godroll loading for signed-in users: hold **Shift** when opening a weapon, or enable automatic loading in **General** settings (off by default).
-          - Updated shortcut settings to mark key combinations the launcher can't register as **Unavailable**.
+          - Fixed a Chromium startup crash that could prevent Godroll.tv Browser from opening.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -213,6 +209,11 @@ jobs:
           - `-s nightfall` → Nightfall
 
           ### Launcher & Window
+          - **Game-Only Shortcuts** limits global shortcuts to when Destiny 2 is running; **Allow Weapon Search Outside the Game** keeps weapon search available
+          - **Toggle Browser** shows or hides the browser without closing your tabs
+          - **Pin** in the **My Inventory** tab's right-click menu prevents accidental closure
+          - Signed-in users can hold **Shift** when opening a weapon to load Community Godrolls, or enable automatic loading in **General** settings (off by default)
+          - Shortcut settings mark key combinations the launcher can't register as **Unavailable**
           - My Inventory is available from the tray menu and an optional global shortcut
           - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
           - Tabbed Browsing (formerly Use Tabs) is enabled by default and opens weapons and My Inventory in draggable tabs with keyboard shortcuts

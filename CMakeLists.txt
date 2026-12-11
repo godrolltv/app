@@ -272,6 +272,9 @@ if(BUILD_TESTING)
             GodrollEmbeddedBrowserTests GodrollSettingsTests GodrollAppWindowTests GodrollBrowserProcessTests)
         if(TARGET ${test_target})
             target_compile_definitions(${test_target} PRIVATE GODROLL_TEST_SETTINGS)
+            if(MSVC)
+                target_sources(${test_target} PRIVATE resources/app.manifest)
+            endif()
         endif()
     endforeach()
 endif()
@@ -286,6 +289,9 @@ endif()
 
 # Windows specific
 if(WIN32)
+    if(MSVC)
+        target_sources(GodrollLauncher PRIVATE resources/app.manifest)
+    endif()
     target_link_libraries(GodrollLauncher PRIVATE shell32 ole32)
     set_target_properties(GodrollLauncher PROPERTIES
         WIN32_EXECUTABLE TRUE

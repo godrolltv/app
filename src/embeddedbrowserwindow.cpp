@@ -640,8 +640,9 @@ public:
             }
         });
         connect(m_view->page(), &QWebEnginePage::renderProcessTerminated, this,
-                [this, error](QWebEnginePage::RenderProcessTerminationStatus, int) {
+                [this, error](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
             if (m_tabMode) return;
+            writeFocusTrace("browser.renderer-exited", {{"status", int(status)}, {"exitCode", exitCode}, {"tabbed", false}});
             m_routerPending = false;
             m_loading = false;
             m_failed = true;
@@ -1032,7 +1033,8 @@ public:
             if (view == m_view) { ++m_escapeGeneration; syncActiveTab(); }
         });
         connect(view->page(), &QWebEnginePage::renderProcessTerminated, this,
-            [this, view](QWebEnginePage::RenderProcessTerminationStatus, int) {
+            [this, view](QWebEnginePage::RenderProcessTerminationStatus status, int exitCode) {
+                writeFocusTrace("browser.renderer-exited", {{"status", int(status)}, {"exitCode", exitCode}, {"tabbed", true}});
                 view->setProperty("tabLoading", false);
                 view->setProperty("tabFailed", true);
                 const int index = m_tabs.indexOf(view);

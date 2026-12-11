@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QUrl>
+#include <QElapsedTimer>
 
 class QApplication;
 class QWindow;
@@ -56,6 +57,8 @@ private:
     void send(const QJsonObject &command);
     void receive();
     void fail(const QString &message);
+    void recover(int exitCode, QProcess::ExitStatus status);
+    void captureStandardError();
     void setPreparingForUser(bool preparing);
     void activateLauncher(quint64 request, int attempt = 0);
     QPointer<QWindow> m_launcherWindow;
@@ -65,6 +68,10 @@ private:
     QLocalServer m_server;
     QPointer<QLocalSocket> m_socket;
     QTimer m_timeout;
+    QTimer m_recoveryTimer;
+    QElapsedTimer m_healthySince;
+    int m_recoveryAttempt = 0;
+    bool m_timedOut = false;
     QList<QJsonObject> m_pending;
     QByteArray m_input;
     QString m_token;
