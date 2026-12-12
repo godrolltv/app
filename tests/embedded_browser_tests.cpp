@@ -78,17 +78,19 @@ private slots:
         QVERIFY(tabs);
         tabs->setCurrentIndex(0);
         backends.tabs->showMaximizedAndActivate();
-        // Let the blocked navigations settle before sending keys. Otherwise a
-        // late WebEngine focus change can race the first hide and restore.
-        for (auto *view : window->findChildren<QWebEngineView *>())
-            QTRY_VERIFY(!view->page()->isLoading());
         QTRY_VERIFY(window->isActiveWindow());
         QTest::keySequence(window, QKeySequence("Ctrl+W"));
         QTRY_VERIFY(!backends.tabs->isVisible());
+        // The backend reports the target state before the hide animation ends.
+        QTRY_VERIFY(!window->isVisible());
         QCOMPARE(tabs->count(), 2);
         QVERIFY(backends.tabs->hasInventoryTab());
         QVERIFY(backends.tabs->canRestoreBrowserWindow());
         backends.tabs->showMaximizedAndActivate();
+        QTRY_VERIFY(window->isVisible());
+        // Offscreen has no window manager to reactivate a restored window.
+        if (QGuiApplication::platformName() == "offscreen")
+            QApplication::setActiveWindow(window);
         QTRY_VERIFY(window->isActiveWindow());
         QCOMPARE(tabs->currentIndex(), 0);
         tabs->setCurrentIndex(1);
