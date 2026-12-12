@@ -78,6 +78,10 @@ private slots:
         QVERIFY(tabs);
         tabs->setCurrentIndex(0);
         backends.tabs->showMaximizedAndActivate();
+        // Let the blocked navigations settle before sending keys. Otherwise a
+        // late WebEngine focus change can race the first hide and restore.
+        for (auto *view : window->findChildren<QWebEngineView *>())
+            QTRY_VERIFY(!view->page()->isLoading());
         QTRY_VERIFY(window->isActiveWindow());
         QTest::keySequence(window, QKeySequence("Ctrl+W"));
         QTRY_VERIFY(!backends.tabs->isVisible());

@@ -183,7 +183,8 @@ if(BUILD_TESTING)
     target_link_libraries(GodrollEmbeddedBrowserTests PRIVATE
         Qt6::Core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network Qt6::Test
     )
-    add_test(NAME embedded_browser_window COMMAND GodrollEmbeddedBrowserTests)
+    add_test(NAME embedded_browser_window COMMAND GodrollEmbeddedBrowserTests
+        -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/embedded-browser-results.txt,txt")
     qt_add_resources(GodrollEmbeddedBrowserTests browser_test_assets
         PREFIX "/qt/qml/GodrollLauncher"
         FILES resources/logo.svg resources/fonts/SpaceGrotesk.ttf

@@ -147,6 +147,9 @@ jobs:
       run: |
         ctest --test-dir build -C Release --output-on-failure
         $testExitCode = $LASTEXITCODE
+        if ($testExitCode -ne 0 -and (Test-Path "build/embedded-browser-results.txt")) {
+          Get-Content "build/embedded-browser-results.txt"
+        }
         if ($testExitCode -ne 0 -and (Test-Path "build/settings-test-results.txt")) {
           Get-Content "build/settings-test-results.txt"
         }
