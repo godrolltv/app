@@ -185,7 +185,7 @@ jobs:
 
           ### Changes in This Version
 
-          - Fixed a Chromium startup crash that could prevent Godroll.tv Browser from opening.
+          - Updated **Enable Shortcuts** with three options: **Always**, **While Running** (Destiny 2 is open), and **While Focused** (Destiny 2, the launcher, or Godroll.tv Browser is in focus).
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -209,7 +209,7 @@ jobs:
           - `-s nightfall` → Nightfall
 
           ### Launcher & Window
-          - **Game-Only Shortcuts** limits global shortcuts to when Destiny 2 is running; **Allow Weapon Search Outside the Game** keeps weapon search available
+          - **Allow Weapon Search Outside the Game** keeps Toggle Launcher available in any app, regardless of the **Enable Shortcuts** setting
           - **Toggle Browser** shows or hides the browser without closing your tabs
           - **Pin** in the **My Inventory** tab's right-click menu prevents accidental closure
           - Signed-in users can hold **Shift** when opening a weapon to load Community Godrolls, or enable automatic loading in **General** settings (off by default)

@@ -421,23 +421,25 @@ int main(int argc, char *argv[])
     GlobalHotkey hotkey;
     GlobalHotkey appWindowHotkey("appWindowShortcut", QString(), true);
     GlobalHotkey hideBrowserHotkey("hideBrowserShortcut", QString(), true);
-    DestinyMonitor destinyMonitor;
     BrowserProcessController browserProcess;
+    DestinyMonitor destinyMonitor([&browserProcess]() { return browserProcess.processId(); });
     const auto applyGameShortcutPolicy = [&]() {
-        const bool paused = destinyMonitor.shortcutsPaused();
+        // Visibility signals between focus polls must use the same state as the
+        // monitor. Activation handlers independently recheck the live foreground.
+        const bool paused = destinyMonitor.registrationPaused();
         hotkey.setGameSuspended(paused && !destinyMonitor.allowLauncherShortcut());
-        appWindowHotkey.setGameSuspended(paused && !browserProcess.inventoryVisible());
-        hideBrowserHotkey.setGameSuspended(paused && !browserProcess.browserVisible());
+        appWindowHotkey.setGameSuspended(paused && (destinyMonitor.focusedMode() || !browserProcess.inventoryVisible()));
+        hideBrowserHotkey.setGameSuspended(paused && (destinyMonitor.focusedMode() || !browserProcess.browserVisible()));
     };
     QObject::connect(&destinyMonitor, &DestinyMonitor::changed, &hotkey, applyGameShortcutPolicy);
-    QObject::connect(&browserProcess, &BrowserProcessController::visibilityChanged, &hotkey, applyGameShortcutPolicy);
+    QObject::connect(&browserProcess, &BrowserProcessController::visibilityChanged, &destinyMonitor, applyGameShortcutPolicy);
     applyGameShortcutPolicy();
     std::unique_ptr<BrowserPreparingWindow> browserPreparing;
     QPointer<QQuickWindow> browserPreparingOwner;
     QObject::connect(&hideBrowserHotkey, &GlobalHotkey::activated,
                      &browserProcess, [&]() {
         if (!destinyMonitor.shortcutsPaused()) browserProcess.toggleBrowser();
-        else if (browserProcess.browserVisible()) browserProcess.hideBrowser();
+        else if (!destinyMonitor.focusedMode() && browserProcess.browserVisible()) browserProcess.hideBrowser();
     });
     QObject::connect(&searchModel, &WeaponSearchModel::weaponSelected,
                      &browserProcess, &BrowserProcessController::detachLauncherPreview);
@@ -468,8 +470,8 @@ int main(int argc, char *argv[])
             searchModel.openPage(QUrl("https://godroll.tv/my-inventory?source=app"));
     };
     QObject::connect(&appWindowHotkey, &GlobalHotkey::activated, &browserProcess, [&]() {
-        if (destinyMonitor.shortcutsPaused()) browserProcess.hideVisibleInventory();
-        else openInventory();
+        if (!destinyMonitor.shortcutsPaused()) openInventory();
+        else if (!destinyMonitor.focusedMode()) browserProcess.hideVisibleInventory();
     });
     QObject::connect(&trayIcon, &TrayIcon::inventoryRequested, &browserProcess, openInventory);
     auto updateAppWindowHotkeyStatus = [&trayIcon, &appWindowHotkey]() {

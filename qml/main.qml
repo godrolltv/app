@@ -229,6 +229,7 @@ Window {
     Connections {
         target: hotkey
         function onActivated() {
+            if (!destinyMonitor.allowLauncherShortcut && destinyMonitor.shortcutsPaused()) return
             if (root.bootComplete) {
                 if (!root.visible || root.opacity <= 0.001 || root.isHiding)
                     root.launcherPreviewRequested()

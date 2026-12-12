@@ -649,8 +649,16 @@ public:
             m_stack->setCurrentWidget(error);
         });
         auto *closeShortcut = new QShortcut(QKeySequence("Ctrl+W"), this);
+        closeShortcut->setAutoRepeat(false);
         connect(closeShortcut, &QShortcut::activated, this, [this]() {
-            if (m_tabMode) closeTab(m_tabBar->currentIndex()); else this->close();
+            if (!m_tabMode) { this->close(); return; }
+            const int index = m_tabBar->currentIndex();
+            if (index >= 0 && index < m_tabs.size() && m_stickyInventory &&
+                m_tabs[index]->property("inventoryTab").toBool()) {
+                hideFromController();
+                return;
+            }
+            closeTab(index);
         });
         auto *reloadShortcut = new QShortcut(this);
         reloadShortcut->setObjectName("browserReload");

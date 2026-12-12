@@ -223,10 +223,11 @@ if(BUILD_TESTING)
 
     qt_add_executable(GodrollSettingsTests
         tests/settings_tests.cpp
+        src/destinymonitor.cpp src/destinymonitor.h
         src/weaponsearchmodel.cpp src/weaponsearchmodel.h
     )
     target_include_directories(GodrollSettingsTests PRIVATE src)
-    target_link_libraries(GodrollSettingsTests PRIVATE Qt6::Core Qt6::Widgets Qt6::Quick Qt6::Test)
+    target_link_libraries(GodrollSettingsTests PRIVATE Qt6::Core Qt6::Widgets Qt6::Quick Qt6::Test Qt6::Concurrent)
     add_test(NAME settings_and_browser_preferences COMMAND GodrollSettingsTests
         -o "${CMAKE_CURRENT_BINARY_DIR}/settings-test-results.txt,txt")
     set_tests_properties(settings_and_browser_preferences PROPERTIES

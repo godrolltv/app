@@ -7,6 +7,7 @@ Item {
     objectName: "settingsPage"
     property int currentTab: 0
     readonly property bool shortcuts: currentTab === 2
+    readonly property bool shortcutMenuOpen: shortcutMode.popup.visible
     readonly property bool browser: currentTab === 1
     property bool showHeading: true
     signal editShortcut(int shortcutType, Item trigger)
@@ -28,6 +29,19 @@ Item {
 
     onCurrentTabChanged: settingsScroll.contentItem.contentY = 0
 
+    function revealFocus(control, row) {
+        if (!control.visualFocus || !control.visible) return
+        const view = settingsScroll.contentItem
+        const target = row && row.height <= view.height ? row : control
+        const top = target.mapToItem(view.contentItem, 0, 0).y
+        const bottom = top + target.height
+        if (top >= view.contentY && bottom <= view.contentY + view.height) return
+        view.cancelFlick()
+        const gap = Math.min(6, Math.max(0, (view.height - target.height) / 2))
+        const y = top < view.contentY ? top - gap : bottom + gap - view.height
+        view.contentY = Math.max(0, Math.min(y, view.contentHeight - view.height))
+    }
+
     component SectionHeading: Label {
         Layout.fillWidth: true
         Layout.topMargin: 16
@@ -41,6 +55,7 @@ Item {
 
     component SettingSwitch: Switch {
         id: option
+        onVisualFocusChanged: settingsWindow.revealFocus(this)
         property string description: ""
         Layout.fillWidth: true
         implicitHeight: Math.max(68, contentItem.implicitHeight + 24)
@@ -131,7 +146,7 @@ Item {
         Label {
             Layout.fillWidth: true
             text: appearanceOption.label
-            color: settingsWindow.textColor
+            color: control.visualFocus ? settingsWindow.accentColor : settingsWindow.textColor
             font.family: settingsWindow.mainFont
             font.pixelSize: 15
             font.weight: Font.Medium
@@ -149,6 +164,7 @@ Item {
         Slider {
             id: control
             objectName: "appearanceSliderControl"
+            onVisualFocusChanged: settingsWindow.revealFocus(this, appearanceOption)
             Layout.fillWidth: true
             implicitHeight: 48
             topPadding: 0
@@ -186,8 +202,15 @@ Item {
                 radius: 10
                 color: control.pressed ? settingsWindow.accentColor : (handleHover.hovered ? "#a6f5f1" : settingsWindow.textColor)
                 HoverHandler { id: handleHover }
-                border.width: control.visualFocus ? 2 : 0
-                border.color: settingsWindow.accentColor
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    radius: width / 2
+                    visible: control.visualFocus
+                    color: "transparent"
+                    border.width: 2
+                    border.color: settingsWindow.accentColor
+                }
                 Behavior on color { ColorAnimation { duration: 100 } }
             }
             Label {
@@ -206,6 +229,7 @@ Item {
 
     component ShortcutButton: Button {
         id: shortcutButton
+        onVisualFocusChanged: settingsWindow.revealFocus(this)
         property string description: ""
         property string shortcutText: ""
         property bool unavailable: false
@@ -363,6 +387,7 @@ Item {
                             }
                             Button {
                                 id: marginsLock
+                                onVisualFocusChanged: settingsWindow.revealFocus(this)
                                 objectName: "marginsLockButton"
                                 Layout.preferredWidth: 32
                                 Layout.preferredHeight: 32
@@ -453,17 +478,120 @@ Item {
                     onToggled: searchModel.openInPWA = checked
                 }
 
-                SettingSwitch {
+                HoverSection {
                     visible: settingsWindow.shortcuts && destinyMonitor.supported
-                    text: "Game-Only Shortcuts"
-                    description: "Enable global shortcuts only while Destiny 2 is running."
-                    checked: destinyMonitor.enabled
-                    onToggled: destinyMonitor.enabled = checked
+                    contentItem: RowLayout {
+                        spacing: 16
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Label {
+                                id: modeTitle
+                                text: "Enable Shortcuts"
+                                color: settingsWindow.textColor
+                                font.family: settingsWindow.mainFont
+                                font.pixelSize: 15
+                                font.weight: Font.Medium
+                            }
+                            Label {
+                                id: modeDescription
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: settingsWindow.secondaryColor
+                                font.family: settingsWindow.mainFont
+                                font.pixelSize: 13
+                                text: "Use shortcuts anytime, while Destiny 2 is running, or only when Destiny 2 or Godroll.tv is in focus."
+                            }
+                        }
+                        ComboBox {
+                            id: shortcutMode
+                            onVisualFocusChanged: settingsWindow.revealFocus(this)
+                            objectName: "shortcutMode"
+                            Layout.preferredWidth: 160
+                            Layout.preferredHeight: 36
+                            model: ["Always", "While Running", "While Focused"]
+                            currentIndex: destinyMonitor.mode
+                            onActivated: index => destinyMonitor.mode = index
+                            Accessible.name: modeTitle.text
+                            Accessible.description: modeDescription.text
+                            font.family: settingsWindow.mainFont
+                            font.pixelSize: 14
+                            hoverEnabled: true
+                            padding: 10
+                            rightPadding: 32
+                            indicator: Canvas {
+                                width: 12
+                                height: 8
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.clearRect(0, 0, width, height)
+                                    ctx.strokeStyle = settingsWindow.secondaryColor
+                                    ctx.lineWidth = 1.6
+                                    ctx.lineCap = ctx.lineJoin = "round"
+                                    ctx.beginPath()
+                                    ctx.moveTo(1, 1.5)
+                                    ctx.lineTo(6, 6.5)
+                                    ctx.lineTo(11, 1.5)
+                                    ctx.stroke()
+                                }
+                            }
+                            contentItem: Label {
+                                text: shortcutMode.displayText
+                                font: shortcutMode.font
+                                color: settingsWindow.textColor
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 8
+                                color: shortcutMode.hovered ? "#353535" : settingsWindow.rowColor
+                                border.color: shortcutMode.visualFocus || shortcutMode.down ? settingsWindow.accentColor : "#555555"
+                                Behavior on color { ColorAnimation { duration: 100 } }
+                            }
+                            delegate: ItemDelegate {
+                                id: modeOption
+                                required property int index
+                                required property string modelData
+                                width: ListView.view.width
+                                height: 36
+                                text: modelData
+                                highlighted: shortcutMode.highlightedIndex === index
+                                contentItem: Label {
+                                    text: modeOption.text
+                                    font: shortcutMode.font
+                                    color: modeOption.index === shortcutMode.currentIndex ? settingsWindow.accentColor : settingsWindow.textColor
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 5
+                                    color: modeOption.highlighted ? "#393939" : "transparent"
+                                }
+                            }
+                            popup: Popup {
+                                y: shortcutMode.height + 4
+                                width: shortcutMode.width
+                                padding: 4
+                                contentItem: ListView {
+                                    implicitHeight: contentHeight
+                                    model: shortcutMode.delegateModel
+                                    currentIndex: shortcutMode.highlightedIndex
+                                    highlightMoveDuration: 0
+                                }
+                                background: Rectangle {
+                                    radius: 8
+                                    color: settingsWindow.rowColor
+                                    border.color: "#555555"
+                                }
+                            }
+                        }
+                    }
                 }
                 SettingSwitch {
-                    visible: settingsWindow.shortcuts && destinyMonitor.supported && destinyMonitor.enabled
+                    visible: settingsWindow.shortcuts && destinyMonitor.supported && destinyMonitor.mode !== 0
                     text: "Allow Weapon Search Outside the Game"
-                    description: "Keep Toggle Launcher available when Destiny 2 is not running."
+                    description: "Keep Toggle Launcher available in any app."
                     checked: destinyMonitor.allowLauncherShortcut
                     onToggled: destinyMonitor.allowLauncherShortcut = checked
                 }

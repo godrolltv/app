@@ -156,7 +156,7 @@ Rectangle {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: dialog.visible && dialog.enabled
+        enabled: dialog.visible && dialog.enabled && !settingsPage.shortcutMenuOpen
         onActivated: dialog.closeDialog()
     }
 }

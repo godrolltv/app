@@ -17,6 +17,7 @@
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineUrlRequestInfo>
 #include <QShortcut>
+#include <QScopeGuard>
 #include <QDir>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -53,6 +54,46 @@ BrowserNavigationPolicy testNavigationPolicy(QList<QUrl> *external = nullptr) {
 class EmbeddedBrowserTests : public QObject {
     Q_OBJECT
 private slots:
+    void closeShortcutHidesPinnedInventoryWithoutDiscardingTabs() {
+        LauncherSettings settings;
+        const auto previous = settings.value("stickyInventoryTab");
+        const auto restore = qScopeGuard([&]() {
+            if (previous.isValid()) settings.setValue("stickyInventoryTab", previous);
+            else settings.remove("stickyInventoryTab");
+        });
+        settings.setValue("stickyInventoryTab", true);
+        struct BlockNetwork final : QWebEngineUrlRequestInterceptor {
+            void interceptRequest(QWebEngineUrlRequestInfo &info) override { info.block(true); }
+        } interceptor;
+        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
+        QVERIFY(backends.tabs->ensureWindow());
+        QWidget *window = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
+        QVERIFY(window);
+        window->findChild<QWebEngineView *>()->page()->profile()->setUrlRequestInterceptor(&interceptor);
+        backends.tabs->openTab(QUrl("https://godroll.tv/my-inventory"), true);
+        backends.tabs->openTab(QUrl("https://godroll.tv/123"), false);
+        auto *tabs = window->findChild<QTabBar *>("browserTabs");
+        QVERIFY(tabs);
+        tabs->setCurrentIndex(0);
+        backends.tabs->showMaximizedAndActivate();
+        QTRY_VERIFY(window->isActiveWindow());
+        QTest::keySequence(window, QKeySequence("Ctrl+W"));
+        QTRY_VERIFY(!backends.tabs->isVisible());
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(backends.tabs->hasInventoryTab());
+        QVERIFY(backends.tabs->canRestoreBrowserWindow());
+        backends.tabs->showMaximizedAndActivate();
+        QTRY_VERIFY(window->isActiveWindow());
+        QCOMPARE(tabs->currentIndex(), 0);
+        tabs->setCurrentIndex(1);
+        QTest::keySequence(window, QKeySequence("Ctrl+W"));
+        QTRY_COMPARE(tabs->count(), 1);
+        QVERIFY(backends.tabs->isVisible());
+        QVERIFY(backends.tabs->hasInventoryTab());
+    }
+
     void stickyInventoryPersistsAndSurvivesCloseAll() {
         LauncherSettings settings;
         settings.remove("stickyInventoryTab");

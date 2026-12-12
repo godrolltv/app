@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QUrlQuery>
 #include "launchersettings.h"
+#include "destinymonitor.h"
 #include "weaponsearchmodel.h"
 #include "browserwindowpreferences.h"
 
@@ -23,6 +24,46 @@ private slots:
     }
 
 
+
+    void shortcutModeSurvivesUpgradeAndRestart() {
+        LauncherSettings settings;
+        QCOMPARE(DestinyMonitor().mode(), 0);
+        settings.setValue("shortcutsOnlyWhileDestinyRuns", true);
+        settings.setValue("allowLauncherShortcutOutsideGame", true);
+        DestinyMonitor upgraded;
+        QCOMPARE(upgraded.mode(), 1);
+        upgraded.setMode(DestinyMonitor::GameFocused);
+        DestinyMonitor restored;
+        QVERIFY(restored.focusedMode());
+        QVERIFY(restored.allowLauncherShortcut());
+        restored.setMode(DestinyMonitor::Always);
+        DestinyMonitor unrestricted;
+        QCOMPARE(unrestricted.mode(), 0);
+        QVERIFY(!unrestricted.shortcutsPaused());
+    }
+
+#ifdef Q_OS_WIN
+    void focusChangesReleaseShortcutsAndFollowBrowserRestarts() {
+        quint32 foreground = 0;
+        qint64 browser = 0;
+        DestinyMonitor monitor([&] { return browser; }, [&] { return foreground; });
+        monitor.setMode(DestinyMonitor::GameFocused);
+        QVERIFY(monitor.registrationPaused());
+        foreground = quint32(QCoreApplication::applicationPid());
+        QTRY_VERIFY(!monitor.registrationPaused());
+        foreground = 0xfffffffeu;
+        QVERIFY(monitor.shortcutsPaused()); // Don't act on a queued key after Alt+Tab.
+        QTRY_VERIFY(monitor.registrationPaused());
+        browser = foreground;
+        QTRY_VERIFY(!monitor.registrationPaused());
+        browser = 0xfffffffdu;
+        QTRY_VERIFY(monitor.registrationPaused());
+        foreground = quint32(browser);
+        QTRY_VERIFY(!monitor.registrationPaused());
+        foreground = 0;
+        QTRY_VERIFY(monitor.registrationPaused());
+    }
+#endif
 
     void preferencesDefaultOnAndPersistIndependently() {
         WeaponSearchModel first;
