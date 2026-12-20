@@ -213,7 +213,8 @@ Window {
         }
         if (active) {
             isShowing = false
-            if (root.bootComplete && !root.pendingManualResult && !updateDialog.visible && !updateErrorDialog.visible)
+            if (root.bootComplete && !root.manualUpdateCheck && !root.pendingManualResult &&
+                    !updateDialog.visible && !updateErrorDialog.visible)
                 updateChecker.checkForUpdatesIfNeeded()
             Qt.callLater(root.showPendingUpdate)
         }
@@ -280,10 +281,11 @@ Window {
             Qt.callLater(function() { shortcutDialog.openDialog(!appWindowHotkey.registered, true) })
         }
         function onCheckForUpdatesRequested() {
-            if (updateChecker.downloading || updateDialog.visible)
-                return
-            root.manualUpdateCheck = true
-            updateChecker.checkForUpdates()
+            if (!updateChecker.downloading && !updateDialog.visible) {
+                root.manualUpdateCheck = true
+                updateChecker.checkForUpdates()
+            }
+            root.forceShowWindow()
         }
     }
 
