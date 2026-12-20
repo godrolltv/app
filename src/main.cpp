@@ -547,13 +547,6 @@ int main(int argc, char *argv[])
     // Show tray icon
     trayIcon.show();
 
-    if (updateInstallFailed) {
-        QTimer::singleShot(1000, &trayIcon, [&trayIcon]() {
-            trayIcon.showUpdateError(
-                "Godroll.tv kept your previous version. Please try the update again.");
-        });
-    }
-
     // Connect tray icon exit signal
     QObject::connect(&trayIcon, &TrayIcon::exitRequested, &app, &QApplication::quit);
     
@@ -633,6 +626,13 @@ int main(int argc, char *argv[])
         browserPreparingOwner = mainWindow;
         trayIcon.setMainWindow(mainWindow);
         if (mainWindow) {
+            if (updateInstallFailed) {
+                QTimer::singleShot(1000, mainWindow, [mainWindow, &trayIcon]() {
+                    if (mainWindow->property("canShowUpdate").toBool())
+                        trayIcon.showUpdateError(
+                            "Godroll.tv kept your previous version. Please try the update again.");
+                });
+            }
             browserProcess.setLauncherWindow(mainWindow);
             QObject::connect(mainWindow, SIGNAL(launcherPreviewRequested()),
                              &browserProcess, SLOT(beginLauncherPreview()));

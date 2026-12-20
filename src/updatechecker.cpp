@@ -10,12 +10,11 @@
 #include <QDir>
 #include <QStandardPaths>
 #include <QProcess>
-#include <QTimer>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QDirIterator>
 #include <QTextStream>
 #include <QtConcurrent>
-#include <QDateTime>
 #include <QCryptographicHash>
 #include <QHash>
 #include <QRegularExpression>
@@ -24,16 +23,19 @@
 const QString UpdateChecker::UPDATE_API_URL = "https://godroll.tv/app/update";
 
 UpdateChecker::UpdateChecker(QObject *parent, QNetworkAccessManager *networkManager,
-                             int checkTimeoutMs)
+                             int checkTimeoutMs, int retryDelayMs, int foregroundIntervalMs)
     : QObject(parent)
     , m_networkManager(networkManager ? networkManager : new QNetworkAccessManager(this))
     , m_checkTimeoutMs(checkTimeoutMs)
+    , m_foregroundIntervalMs(foregroundIntervalMs)
     , m_currentVersion(QCoreApplication::applicationVersion())
 {
-    // Load last check time from settings
+    m_retryTimer.setSingleShot(true);
+    m_retryTimer.setTimerType(Qt::PreciseTimer);
+    m_retryTimer.setInterval(retryDelayMs);
+    connect(&m_retryTimer, &QTimer::timeout, this, &UpdateChecker::startCheck);
+
     LauncherSettings settings;
-    m_lastCheckTime = settings.value("lastUpdateCheckTime", 0).toLongLong();
-    
     // Check if we just updated from a previous version
     m_updatedToVersion = settings.value("updatedToVersion", "").toString();
     if (!m_updatedToVersion.isEmpty() && m_updatedToVersion == m_currentVersion) {
@@ -52,16 +54,29 @@ UpdateChecker::UpdateChecker(QObject *parent, QNetworkAccessManager *networkMana
 
 void UpdateChecker::checkForUpdates()
 {
-    if (m_checking) return;
-    
+    // A manual check supersedes any pending automatic retries.
+    m_retryTimer.stop();
+    m_retriesLeft = 0;
+    startCheck();
+}
+
+void UpdateChecker::checkForUpdatesIfNeeded()
+{
+    if (m_checking || m_downloading || m_retryTimer.isActive()) return;
+    // Session-local: the first check after boot is always due, even after a restart.
+    const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_lastCheckMs;
+    if (m_lastCheckMs && elapsed >= 0 && elapsed < m_foregroundIntervalMs) return;
+    m_retriesLeft = 3;
+    startCheck();
+}
+
+void UpdateChecker::startCheck()
+{
+    if (m_checking || m_downloading) return;
+    m_lastCheckMs = QDateTime::currentMSecsSinceEpoch();
     m_checking = true;
     m_checkError.clear();
     emit checkingChanged();
-    
-    // Update last check time
-    m_lastCheckTime = QDateTime::currentSecsSinceEpoch();
-    LauncherSettings settings;
-    settings.setValue("lastUpdateCheckTime", m_lastCheckTime);
     
     const QString apiUrl = UPDATE_API_URL;
     QUrl url(apiUrl);
@@ -85,25 +100,6 @@ void UpdateChecker::checkForUpdates()
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         onNetworkReply(reply);
     });
-}
-
-void UpdateChecker::checkForUpdatesIfNeeded()
-{
-    // Check only if 4+ hours (14400 seconds) have passed since last check
-    const qint64 CHECK_INTERVAL = 4 * 60 * 60;  // 4 hours in seconds
-    qint64 currentTime = QDateTime::currentSecsSinceEpoch();
-    qint64 timeSinceLastCheck = currentTime - m_lastCheckTime;
-    
-    if (timeSinceLastCheck >= CHECK_INTERVAL) {
-        qDebug() << "Update check needed, last check was" << (timeSinceLastCheck / 3600) << "hours ago";
-        checkForUpdates();
-    } else {
-        qDebug() << "Skipping update check, only" << (timeSinceLastCheck / 60) << "minutes since last check";
-        // If we already know there's an update available, emit the signal
-        if (m_updateAvailable) {
-            emit updateCheckComplete(true);
-        }
-    }
 }
 
 void UpdateChecker::onNetworkReply(QNetworkReply *reply)
@@ -237,6 +233,7 @@ void UpdateChecker::onNetworkReply(QNetworkReply *reply)
     qDebug() << "Update available:" << m_updateAvailable;
     
     emit updateInfoChanged();
+    m_retriesLeft = 0;
     m_checking = false;
     emit checkingChanged();
     emit updateCheckComplete(m_updateAvailable);
@@ -246,6 +243,10 @@ void UpdateChecker::onNetworkReply(QNetworkReply *reply)
 
 void UpdateChecker::failCheck(const QString &message)
 {
+    if (m_retriesLeft > 0) {
+        --m_retriesLeft;
+        m_retryTimer.start();
+    }
     m_checkError = message;
     m_checking = false;
     emit checkingChanged();
@@ -308,6 +309,10 @@ void UpdateChecker::skipVersion(const QString &version)
 {
     LauncherSettings settings;
     settings.setValue("skippedVersion", version);
+    if (m_updateAvailable && m_latestVersion == version) {
+        m_updateAvailable = false;
+        emit updateInfoChanged();
+    }
     qDebug() << "Skipped version:" << version;
 }
 
@@ -320,7 +325,7 @@ bool UpdateChecker::isVersionSkipped(const QString &version)
 
 void UpdateChecker::downloadAndInstall()
 {
-    if (m_downloading || m_checksumReply || m_downloadUrl.isEmpty()) return;
+    if (m_checking || m_downloading || m_checksumReply || m_downloadUrl.isEmpty()) return;
     
     // If URL is not a direct file download, open browser instead
     if (!m_downloadUrl.endsWith(".exe") && !m_downloadUrl.endsWith(".zip") && !m_downloadUrl.endsWith(".msi")) {

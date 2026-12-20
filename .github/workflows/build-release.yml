@@ -187,7 +187,7 @@ jobs:
 
           ### Changes in This Version
 
-          - Fixed tab navigation issues in Godroll.tv Browser.
+          - Improved the reliability and consistency of automatic update checks.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -220,6 +220,7 @@ jobs:
           - My Inventory is available from the tray menu and an optional global shortcut
           - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
           - Tabbed Browsing (formerly Use Tabs) is enabled by default and opens weapons and My Inventory in draggable tabs with keyboard shortcuts
+          - Fixed tab navigation issues in Godroll.tv Browser
           - **My Inventory** opens in its own first tab, separate from other pages
           - Wider browser tabs show more of each page title
           - Optional Custom Window mode is available for Godroll.tv Browser
@@ -233,13 +234,13 @@ jobs:
           - Weapon links open reliably in the user's preferred browser
           
           ### Auto-Updater
-          - Automatic update check on startup
+          - Checks for updates at startup and when you return to the launcher at least 4 hours after the last check
           - Manual "Check for Updates" from system tray menu
           - One-click download and automatic installation
           - Shows current version in tray tooltip
           - Downloads are verified before installation and the previous version is restored if an update fails
           - The update screen provides clear progress and error feedback
-          - Update checks show clear error messages with an option to try again
+          - Manual update checks show clear error messages with an option to try again
           
           ### Auto Refresh
           - Automatically checks for weapon database updates when app comes to foreground

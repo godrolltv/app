@@ -119,6 +119,57 @@ private slots:
         QTest::qWait(60);
         QCOMPARE(failed.count(), 1);
     }
+    void backgroundChecksStopAfterThreeRetriesAndWaitForFocus() {
+        FakeNetwork network;
+        for (int i = 0; i < 4; ++i)
+            network.responses.enqueue({"offline"});
+        network.responses.enqueue({"offline"});
+        network.responses.enqueue({release()});
+        UpdateChecker checker(nullptr, &network, 1000, 20, 300);
+        checker.checkForUpdatesIfNeeded();
+        QTRY_VERIFY(network.requests.size() >= 4 && !checker.checking());
+        checker.checkForUpdatesIfNeeded();
+        QVERIFY(!checker.checking());
+        QTest::qWait(350);
+        QCOMPARE(network.requests.size(), 4); // No fifth attempt or idle polling.
+        checker.checkForUpdatesIfNeeded();
+        QTRY_VERIFY(checker.updateAvailable());
+        QCOMPARE(network.requests.size(), 6);
+        checker.checkForUpdatesIfNeeded();
+        QVERIFY(!checker.checking());
+    }
+
+    void manualCheckCancelsPendingAutomaticRetry() {
+        FakeNetwork network;
+        network.responses.enqueue({"offline"});
+        network.responses.enqueue({release()});
+        UpdateChecker checker(nullptr, &network, 1000, 120);
+        checker.checkForUpdatesIfNeeded();
+        QTRY_VERIFY(!checker.checking());
+        checker.checkForUpdates();
+        QTRY_VERIFY(checker.updateAvailable());
+        QTest::qWait(150);
+        QCOMPARE(network.requests.size(), 2);
+    }
+
+    void skippedUpdateDoesNotHideNextRelease() {
+        FakeNetwork network;
+        network.responses.enqueue({release()});
+        network.responses.enqueue({release()});
+        network.responses.enqueue({release().replace("99.0.0", "99.0.1")});
+        UpdateChecker checker(nullptr, &network);
+        checker.checkForUpdates();
+        QTRY_VERIFY(checker.updateAvailable());
+        checker.skipVersion(checker.latestVersion());
+        QVERIFY(!checker.updateAvailable());
+        checker.checkForUpdates();
+        QTRY_VERIFY(!checker.checking());
+        QVERIFY(!checker.updateAvailable());
+        checker.checkForUpdates();
+        QTRY_VERIFY(checker.updateAvailable());
+        QCOMPARE(checker.latestVersion(), QString("99.0.1"));
+    }
+
     void malformedUpdate_data() {
         QTest::addColumn<QByteArray>("body");
         QTest::newRow("html") << QByteArray("<html>Unavailable</html>");

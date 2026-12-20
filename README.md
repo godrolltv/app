@@ -67,7 +67,7 @@ Common community shorthand is supported for trait search:
 - Auto-start with Windows option
 
 ### Auto-Updater
-- Automatic update check on startup and every 4 hours
+- Checks for updates at startup and when the launcher regains focus after at least 4 hours since the last check. Failed automatic checks retry silently up to 3 times, 30 seconds apart.
 - "Update Available" hint in search window (click to open dialog)
 - Manual "Check for Updates" from tray menu
 - One-click download and install

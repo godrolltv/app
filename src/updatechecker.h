@@ -8,6 +8,7 @@
 #include <QUrl>
 #include <QFile>
 #include <QFutureWatcher>
+#include <QTimer>
 
 class UpdateChecker : public QObject
 {
@@ -27,7 +28,9 @@ class UpdateChecker : public QObject
 public:
     explicit UpdateChecker(QObject *parent = nullptr,
                            QNetworkAccessManager *networkManager = nullptr,
-                           int checkTimeoutMs = 15000);
+                           int checkTimeoutMs = 15000,
+                           int retryDelayMs = 30000,
+                           int foregroundIntervalMs = 4 * 60 * 60 * 1000);
     
     QString currentVersion() const { return m_currentVersion; }
     QString latestVersion() const { return m_latestVersion; }
@@ -42,7 +45,7 @@ public:
     QString updatedToVersion() const { return m_updatedToVersion; }
     
     Q_INVOKABLE void checkForUpdates();
-    Q_INVOKABLE void checkForUpdatesIfNeeded();  // Check only if 4+ hours since last check
+    Q_INVOKABLE void checkForUpdatesIfNeeded();
     Q_INVOKABLE void openDownloadPage();
     Q_INVOKABLE void skipVersion(const QString &version);
     Q_INVOKABLE bool isVersionSkipped(const QString &version);
@@ -71,6 +74,7 @@ private slots:
     void onExtractionFinished();
 
 private:
+    void startCheck();
     bool isNewerVersion(const QString &latest, const QString &current) const;
     void startUpdateDownload();
     void launchInstallerAndQuit(const QString &installerPath);
@@ -84,6 +88,10 @@ private:
     QNetworkAccessManager *m_networkManager;
     QNetworkReply *m_checkReply = nullptr;
     int m_checkTimeoutMs;
+    QTimer m_retryTimer;
+    int m_retriesLeft = 0;
+    const int m_foregroundIntervalMs;
+    qint64 m_lastCheckMs = 0;
     QString m_checkError;
     QNetworkReply *m_checksumReply = nullptr;
     QNetworkReply *m_downloadReply = nullptr;
@@ -103,7 +111,6 @@ private:
     bool m_checking = false;
     bool m_downloading = false;
     int m_downloadProgress = 0;
-    qint64 m_lastCheckTime = 0;  // Unix timestamp of last update check
     
     static const QString UPDATE_API_URL;
     

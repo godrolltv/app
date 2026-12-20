@@ -39,14 +39,15 @@ Window {
             focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : ""})
     }
     
-    // Track if update dialog is shown
-    property bool updateDialogShown: false
+    property string promptedVersion: ""
     property bool browserPreparingVisible: false
     property bool blockingModalVisible: browserPreparingVisible || updateDialog.visible || updateErrorDialog.visible || shortcutDialog.visible || settingsDialog.visible
     property Item shortcutTrigger: null
     
     // Track if this is a manual update check (should always show dialog)
     property bool manualUpdateCheck: false
+    property bool pendingManualResult: false
+    readonly property bool canShowUpdate: bootComplete && visible && active && !isHiding
 
     // Opacity animation for smooth show/hide
     Behavior on opacity {
@@ -106,62 +107,55 @@ Window {
         }
 
         // Background checks begin only after the main boot path completes.
-        updateCheckTimer.start()
+        updateChecker.checkForUpdatesIfNeeded()
     }
     
-    // Check for updates when window becomes visible (max once per 4 hours)
-    onVisibleChanged: {
-        root.traceVisibility("launcher.visible-changed")
-        if (visible && !isLoading) {
-            updateChecker.checkForUpdatesIfNeeded()
-        }
-    }
-    
-    // Timer to check for updates after app starts
-    Timer {
-        id: updateCheckTimer
-        interval: 2000  // 2 seconds delay after startup
-        onTriggered: {
-            if (!root.manualUpdateCheck)
-                updateChecker.checkForUpdatesIfNeeded()
-        }
-    }
-    
-    // Handle update check result
-    Connections {
-        target: updateChecker
-        function onUpdateCheckComplete(updateAvailable) {
-            updateErrorDialog.hide()
-            // Show dialog when: update available OR manual check
-            if ((updateAvailable || root.manualUpdateCheck) && !root.updateDialogShown) {
-                root.updateDialogShown = true
-                // Show window if hidden
-                if (!root.visible) {
-                    root.forceShowWindow()
-                }
+    onVisibleChanged: root.traceVisibility("launcher.visible-changed")
+
+    function showPendingUpdate() {
+        if (!root.canShowUpdate || updateSuccessNotification.visible || updateChecker.downloading)
+            return
+        if (root.pendingManualResult) {
+            root.pendingManualResult = false
+            if (updateChecker.checkError.length) {
+                updateErrorDialog.show(updateChecker.checkError)
+            } else {
+                updateErrorDialog.hide()
                 updateDialog.show()
             }
+            return
+        }
+        if (root.blockingModalVisible || root.manualUpdateCheck || !updateChecker.updateAvailable ||
+                root.promptedVersion === updateChecker.latestVersion)
+            return
+        updateDialog.show()
+    }
+
+    Connections {
+        target: updateChecker
+        function onCheckingChanged() {
+            if (updateChecker.checking)
+                root.pendingManualResult = false
+        }
+        function onUpdateCheckComplete(updateAvailable) {
+            root.pendingManualResult = root.manualUpdateCheck
             root.manualUpdateCheck = false
+            if (root.pendingManualResult || (updateAvailable && !searchModel.searchQuery.length))
+                root.showPendingUpdate()
         }
 
         function onUpdateCheckFailed(error) {
-            if (root.manualUpdateCheck) {
-                root.forceShowWindow()
-                updateDialog.hide()
-                updateErrorDialog.show(error)
-            }
+            root.pendingManualResult = root.manualUpdateCheck
             root.manualUpdateCheck = false
+            if (root.pendingManualResult)
+                root.showPendingUpdate()
         }
         
         function onJustUpdated(version) {
             // Show a notification that we just updated
             console.log("Just updated to version:", version)
-            // Show window if hidden
-            if (!root.visible) {
-                root.forceShowWindow()
-            }
-            // Show the update success notification
-            updateSuccessNotification.showNotification(version)
+            if (root.canShowUpdate && !root.blockingModalVisible)
+                updateSuccessNotification.showNotification(version)
         }
     }
 
@@ -219,6 +213,9 @@ Window {
         }
         if (active) {
             isShowing = false
+            if (root.bootComplete && !root.pendingManualResult && !updateDialog.visible && !updateErrorDialog.visible)
+                updateChecker.checkForUpdatesIfNeeded()
+            Qt.callLater(root.showPendingUpdate)
         }
         if (!active && visible && !blockingModalVisible &&
                 !ignoreFocusLoss && !isHiding && !isShowing) {
@@ -283,12 +280,8 @@ Window {
             Qt.callLater(function() { shortcutDialog.openDialog(!appWindowHotkey.registered, true) })
         }
         function onCheckForUpdatesRequested() {
-            // Show window first if hidden
-            if (!root.visible) {
-                root.forceShowWindow()
-            }
-            // Reset the update dialog shown flag to allow showing again
-            root.updateDialogShown = false
+            if (updateChecker.downloading || updateDialog.visible)
+                return
             root.manualUpdateCheck = true
             updateChecker.checkForUpdates()
         }
@@ -450,7 +443,6 @@ Window {
         anchors.centerIn: parent
         z: 104
         onRetryRequested: {
-            root.updateDialogShown = false
             root.manualUpdateCheck = true
             updateChecker.checkForUpdates()
         }
@@ -466,6 +458,10 @@ Window {
     // Update Dialog - centered overlay
     UpdateDialog {
         id: updateDialog
+        onVisibleChanged: {
+            if (visible && updateChecker.updateAvailable)
+                root.promptedVersion = updateChecker.latestVersion
+        }
         anchors.centerIn: parent
         z: 103
         
