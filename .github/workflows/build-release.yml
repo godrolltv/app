@@ -187,8 +187,7 @@ jobs:
 
           ### Changes in This Version
 
-          - Fixed links to **My Inventory** so they always open in its dedicated first tab. Other pages open in separate tabs.
-          - Widened browser tabs to show more of each page title.
+          - Fixed tab navigation issues in Godroll.tv Browser.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -221,6 +220,8 @@ jobs:
           - My Inventory is available from the tray menu and an optional global shortcut
           - Godroll.tv Browser opens weapons and My Inventory inside the launcher and is enabled by default
           - Tabbed Browsing (formerly Use Tabs) is enabled by default and opens weapons and My Inventory in draggable tabs with keyboard shortcuts
+          - **My Inventory** opens in its own first tab, separate from other pages
+          - Wider browser tabs show more of each page title
           - Optional Custom Window mode is available for Godroll.tv Browser
           - Browser margins and opacity are adjustable, with 0.1% opacity increments and an option to hide the title bar
           - Settings includes preferences, a dedicated Browser tab, and configurable keyboard shortcuts

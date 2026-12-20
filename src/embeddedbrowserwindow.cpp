@@ -10,6 +10,7 @@
 #include "browservisibilityoverlay.h"
 #include "focustrace.h"
 #include <QContextMenuEvent>
+#include <QUrlQuery>
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -103,6 +104,13 @@ bool isInventoryUrl(const QUrl &url, const QUrl &origin) {
         (url.path() == "/my-inventory" || url.path().startsWith("/my-inventory/"));
 }
 
+bool isInventoryHome(const QUrl &url) {
+    QUrlQuery query(url);
+    query.removeAllQueryItems("source");
+    return (url.path() == "/my-inventory" || url.path() == "/my-inventory/") &&
+        query.isEmpty() && !url.hasFragment();
+}
+
 BrowserNavigationPolicy resolvedPolicy(BrowserNavigationPolicy policy) {
     if (!policy.isInternal) policy.isInternal = isInternalBrowserUrl;
     if (!policy.openExternal) policy.openExternal = QDesktopServices::openUrl;
@@ -170,6 +178,33 @@ public:
             const allowed = url => isInventory(url) === inventory;
             const report = console.info.bind(console);
             const depart = url => report(token + ':' + url.href);
+            // Next can render the destination even when Chromium cancels pushState.
+            // Hand cross-tab routes off before the page router changes its state.
+            if (location.origin === home.origin) {
+                const installRouterGuard = () => {
+                    const router = window.next?.router;
+                    if (!router) return false;
+                    for (const method of ['push', 'replace']) {
+                        const original = router[method];
+                        if (typeof original !== 'function') continue;
+                        router[method] = function(...args) {
+                            const target = args[1] || args[0];
+                            if (typeof target === 'string' && URL.canParse(target, location.href)) {
+                                const url = new URL(target, location.href);
+                                if (url.origin === home.origin && !allowed(url)) {
+                                    depart(url);
+                                    return Promise.resolve(false);
+                                }
+                            }
+                            return original.apply(this, args);
+                        };
+                    }
+                    return true;
+                };
+                document.addEventListener('DOMContentLoaded', () => {
+                    if (!installRouterGuard()) window.addEventListener('load', installRouterGuard, {once:true});
+                }, {once:true});
+            }
             document.addEventListener('click', event => {
                 if (event.defaultPrevented || event.button !== 0) return;
                 const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
@@ -772,9 +807,11 @@ public:
                 if (m_tabs[i]->property("inventoryTab").toBool()) {
                     m_tabBar->setCurrentIndex(i);
                     selectTab(i);
-                    // Reuse inventory filters and scroll while already there.
-                    if (!isInventoryUrl(m_view->url(), m_navigationPolicy.inventoryOrigin) &&
-                        !m_view->property("tabLoading").toBool()) navigate(url);
+                    // A plain open preserves filters; an explicit weapon or query replaces them.
+                    const QUrl current = m_view->property("tabRequestedUrl").toUrl();
+                    if (m_view->property("tabFailed").toBool() || m_view->property("tabStopped").toBool() ||
+                        !isInventoryUrl(current, m_navigationPolicy.inventoryOrigin) ||
+                        (!isInventoryHome(url) && current != url)) navigate(url);
                     return;
                 }
             }
@@ -785,12 +822,16 @@ public:
         auto *page = static_cast<BrowserPage *>(view->page());
         page->configureTab(inventory);
         const QPointer<BrowserView> source(view);
-        page->routeToTab = [this, source](const QUrl &destination) {
-            QTimer::singleShot(0, this, [this, source, destination]() {
-                if (source && m_tabs.contains(source)) openTab(destination, false);
+        const auto route = [this, source](const QUrl &destination, bool newWindow) {
+            QTimer::singleShot(0, this, [this, source, destination, newWindow]() {
+                if (!source || !m_tabs.contains(source) || m_discardTabsAfterHide) return;
+                openTab(destination, false);
+                if (!newWindow && inventoryTabActive() && source != m_view && isInventoryHome(destination))
+                    closeTab(m_tabs.indexOf(source));
             });
         };
-        view->onNewTabRequested = page->routeToTab;
+        page->routeToTab = [route](const QUrl &url) { route(url, false); };
+        view->onNewTabRequested = [route](const QUrl &url) { route(url, true); };
         view->setProperty("weaponIdentity", weaponIdentity);
         view->setProperty("tabRequestedUrl", url);
         view->setProperty("tabLoading", true);

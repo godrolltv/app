@@ -371,7 +371,11 @@ private slots:
                 auto *socket = server.nextPendingConnection();
                 connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
                     socket->readAll();
-                    const QByteArray body("<title>Inventory</title><a id='leave' href='/weapon'>Weapon</a>");
+                    const QByteArray body(R"HTML(<title>Inventory</title><a id='leave' href='/weapon'>Weapon</a>
+                        <script>window.next = {router: {push(url) {
+                            history.pushState({}, '', url);
+                            document.title = 'Replaced source page';
+                        }}};</script>)HTML");
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
                     socket->disconnectFromHost();
                 });
@@ -410,16 +414,34 @@ private slots:
             if (view->property("tabRequestedUrl").toUrl().path() == "/weapon") weapon = view;
         QVERIFY(weapon);
         QTRY_COMPARE(weapon->title(), QString("Inventory"));
-        for (const auto &script : {"history.pushState({}, '', '/my-inventory')",
-                                   "location.assign('/my-inventory/')",
-                                   "window.open('/my-inventory', '_blank')"}) {
+        tabs->setCurrentIndex(1);
+        weapon->page()->runJavaScript("window.open('/my-inventory', '_blank')");
+        QTRY_COMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(inventory->url().query(), QString("filter=solar"));
+        QCOMPARE(tabs->count(), 4);
+
+        const QList<QPair<QString, QString>> searches = {
+            {"history.pushState({}, '', '%1')", "/my-inventory/456"},
+            {"location.assign('%1')", "/my-inventory/789"},
+            {"next.router.push('%1')", "/my-inventory/4276696963"},
+            {"next.router.push('%1')", "/my-inventory/12345"}
+        };
+        for (const auto &[script, path] : searches) {
             tabs->setCurrentIndex(1);
-            weapon->page()->runJavaScript(QString::fromLatin1(script));
+            weapon->page()->runJavaScript(script.arg(path));
             QTRY_COMPARE(tabs->currentIndex(), 0);
+            QTRY_COMPARE(inventory->url(), home.resolved(QUrl(path)));
             QCOMPARE(tabs->count(), 4);
             QCOMPARE(weapon->url().path(), QString("/weapon"));
-            QCOMPARE(inventory->url().query(), QString("filter=solar"));
+            QCOMPARE(weapon->title(), QString("Inventory"));
         }
+        tabs->setCurrentIndex(1);
+        QPointer<QWebEngineView> source(weapon);
+        weapon->page()->runJavaScript("next.router.push('/my-inventory')");
+        QTRY_COMPARE(tabs->count(), 3);
+        QTRY_VERIFY(!source);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(inventory->url().path(), QString("/my-inventory/12345"));
     }
 
 
