@@ -96,6 +96,13 @@ bool isExternalWebUrl(const QUrl &url) {
            !url.host().isEmpty() && url.userInfo().isEmpty();
 }
 
+bool isInventoryUrl(const QUrl &url, const QUrl &origin) {
+    const int defaultPort = origin.scheme() == "https" ? 443 : 80;
+    return isExternalWebUrl(url) && url.scheme() == origin.scheme() && url.host() == origin.host() &&
+        url.port(defaultPort) == origin.port(defaultPort) &&
+        (url.path() == "/my-inventory" || url.path().startsWith("/my-inventory/"));
+}
+
 BrowserNavigationPolicy resolvedPolicy(BrowserNavigationPolicy policy) {
     if (!policy.isInternal) policy.isInternal = isInternalBrowserUrl;
     if (!policy.openExternal) policy.openExternal = QDesktopServices::openUrl;
@@ -145,21 +152,22 @@ public:
         : QWebEnginePage(profile, parent), m_policy(std::move(policy)) {}
     bool rejectedNavigation() const { return m_rejectedNavigation; }
     std::function<void()> onExternalNavigation;
-    std::function<void(const QUrl &)> onInventoryDeparture;
-    void pinInventory(const QUrl &home) {
-        m_inventoryHome = home;
+    std::function<void(const QUrl &)> routeToTab;
+    void configureTab(bool inventory) {
+        m_inventoryTab = inventory;
         m_inventoryToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QWebEngineScript guard;
-        guard.setName("Godroll.tv pinned inventory navigation");
+        guard.setName("Godroll.tv dedicated inventory navigation");
         guard.setInjectionPoint(QWebEngineScript::DocumentCreation);
         guard.setWorldId(QWebEngineScript::MainWorld);
         guard.setRunsOnSubFrames(false);
-        const QString args = QString::fromUtf8(QJsonDocument(QJsonArray{home.toString(), m_inventoryToken}).toJson(QJsonDocument::Compact));
+        const QString args = QString::fromUtf8(QJsonDocument(QJsonArray{m_policy.inventoryOrigin.toString(), m_inventoryToken, inventory}).toJson(QJsonDocument::Compact));
         guard.setSourceCode(QStringLiteral(R"JS((() => {
-            const [homeValue, token] = %1;
+            const [homeValue, token, inventory] = %1;
             const home = new URL(homeValue);
-            const allowed = url => url.origin === home.origin &&
+            const isInventory = url => url.origin === home.origin &&
                 (url.pathname === '/my-inventory' || url.pathname.startsWith('/my-inventory/'));
+            const allowed = url => isInventory(url) === inventory;
             const report = console.info.bind(console);
             const depart = url => report(token + ':' + url.href);
             document.addEventListener('click', event => {
@@ -187,9 +195,9 @@ protected:
     {
         // Subframes and network resources are not user page navigation.
         if (!isMainFrame) return true;
-        if (onInventoryDeparture && isExternalWebUrl(url) && !isInventoryUrl(url)) {
+        if (shouldRouteToTab(url)) {
             m_rejectedNavigation = true;
-            onInventoryDeparture(url);
+            routeToTab(url);
             return false;
         }
         if (type == NavigationTypeBackForward && url == QUrl("about:blank") && m_hasWebNavigation) {
@@ -208,22 +216,22 @@ protected:
         return false;
     }
 private:
-    bool isInventoryUrl(const QUrl &url) const {
-        return url.scheme() == m_inventoryHome.scheme() && url.host() == m_inventoryHome.host() &&
-            url.port() == m_inventoryHome.port() &&
-            (url.path() == "/my-inventory" || url.path().startsWith("/my-inventory/"));
+    bool shouldRouteToTab(const QUrl &url) const {
+        // A transient popup receiver has no assigned tab, so forward either destination.
+        return routeToTab && isExternalWebUrl(url) &&
+            (m_inventoryToken.isEmpty() || isInventoryUrl(url, m_policy.inventoryOrigin) != m_inventoryTab);
     }
     void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString &message,
                                  int line, const QString &source) override {
         const QString prefix = m_inventoryToken + ':';
-        if (onInventoryDeparture && !m_inventoryToken.isEmpty() && message.startsWith(prefix)) {
+        if (!m_inventoryToken.isEmpty() && message.startsWith(prefix)) {
             const QUrl destination(message.mid(prefix.size()));
-            if (isExternalWebUrl(destination) && !isInventoryUrl(destination)) onInventoryDeparture(destination);
+            if (shouldRouteToTab(destination)) routeToTab(destination);
             return;
         }
         QWebEnginePage::javaScriptConsoleMessage(level, message, line, source);
     }
-    QUrl m_inventoryHome;
+    bool m_inventoryTab = false;
     QString m_inventoryToken;
     BrowserNavigationPolicy m_policy;
     bool m_rejectedNavigation = false;
@@ -280,7 +288,7 @@ protected:
         if (onNewTabRequested) {
             auto *receiver = new BrowserView(page()->profile(), m_policy, this);
             const auto openTab = onNewTabRequested;
-            static_cast<BrowserPage *>(receiver->page())->onInventoryDeparture =
+            static_cast<BrowserPage *>(receiver->page())->routeToTab =
                 [receiver, openTab](const QUrl &url) {
                     openTab(url);
                     receiver->deleteLater();
@@ -744,6 +752,7 @@ public:
             finishVisibility();
         }
         if (!m_tabMode) { navigate(url); return; }
+        inventory = isInventoryUrl(url, m_navigationPolicy.inventoryOrigin);
         const QString weaponIdentity = inventory ? QString() : browserWeaponIdentity(url);
         if (!forceNew && !weaponIdentity.isEmpty()) {
             for (int i = 0; i < m_tabs.size(); ++i) {
@@ -764,7 +773,8 @@ public:
                     m_tabBar->setCurrentIndex(i);
                     selectTab(i);
                     // Reuse inventory filters and scroll while already there.
-                    if (!m_view->url().path().startsWith("/my-inventory")) navigate(url);
+                    if (!isInventoryUrl(m_view->url(), m_navigationPolicy.inventoryOrigin) &&
+                        !m_view->property("tabLoading").toBool()) navigate(url);
                     return;
                 }
             }
@@ -772,17 +782,15 @@ public:
         BrowserView *view = m_tabs.isEmpty() ? m_view : new BrowserView(m_profile, m_navigationPolicy, this);
         if (!m_tabs.isEmpty()) { m_stack->addWidget(view); wireTabView(view); }
         view->setProperty("inventoryTab", inventory);
-        if (inventory) {
-            auto *page = static_cast<BrowserPage *>(view->page());
-            page->pinInventory(url);
-            const QPointer<BrowserView> inventoryView(view);
-            page->onInventoryDeparture = [this, inventoryView](const QUrl &destination) {
-                QTimer::singleShot(0, this, [this, inventoryView, destination]() {
-                    if (inventoryView && m_tabs.contains(inventoryView)) openTab(destination, false);
-                });
-            };
-            view->onNewTabRequested = page->onInventoryDeparture;
-        }
+        auto *page = static_cast<BrowserPage *>(view->page());
+        page->configureTab(inventory);
+        const QPointer<BrowserView> source(view);
+        page->routeToTab = [this, source](const QUrl &destination) {
+            QTimer::singleShot(0, this, [this, source, destination]() {
+                if (source && m_tabs.contains(source)) openTab(destination, false);
+            });
+        };
+        view->onNewTabRequested = page->routeToTab;
         view->setProperty("weaponIdentity", weaponIdentity);
         view->setProperty("tabRequestedUrl", url);
         view->setProperty("tabLoading", true);

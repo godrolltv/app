@@ -153,7 +153,7 @@ protected:
         for (int i = 0; i < count(); ++i) if (isTabLoading(i)) { m_loadingTimer.start(); break; }
     }
     QSize tabSizeHint(int) const override {
-        return QSize(210, 38);
+        return QSize(232, 38);
     }
     QSize minimumTabSizeHint(int) const override { return QSize(130, 38); }
     void mouseMoveEvent(QMouseEvent *event) override {

@@ -187,7 +187,8 @@ jobs:
 
           ### Changes in This Version
 
-          - Updated **Enable Shortcuts** with three options: **Always**, **While Running** (Destiny 2 is open), and **While Focused** (Destiny 2, the launcher, or Godroll.tv Browser is in focus).
+          - Fixed links to **My Inventory** so they always open in its dedicated first tab. Other pages open in separate tabs.
+          - Widened browser tabs to show more of each page title.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -211,6 +212,7 @@ jobs:
           - `-s nightfall` → Nightfall
 
           ### Launcher & Window
+          - **Enable Shortcuts** lets you choose **Always**, **While Running** (Destiny 2 is open), or **While Focused** (Destiny 2, the launcher, or Godroll.tv Browser is in focus)
           - **Allow Weapon Search Outside the Game** keeps Toggle Launcher available in any app, regardless of the **Enable Shortcuts** setting
           - **Toggle Browser** shows or hides the browser without closing your tabs
           - **Pin** in the **My Inventory** tab's right-click menu prevents accidental closure

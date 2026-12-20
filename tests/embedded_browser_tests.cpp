@@ -378,9 +378,12 @@ private slots:
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
             }
         });
-        auto backends = createEmbeddedBrowserBackends(testNavigationPolicy());
         const QUrl home(QString("http://127.0.0.1:%1/my-inventory").arg(server.serverPort()));
-        backends.tabs->openTab(home, true);
+        auto policy = testNavigationPolicy();
+        policy.inventoryOrigin = home.resolved(QUrl("/"));
+        auto backends = createEmbeddedBrowserBackends(policy);
+        backends.tabs->openTab(home, false);
+        QVERIFY(backends.tabs->inventoryTabActive());
         QWidget *window = nullptr;
         for (auto *candidate : QApplication::topLevelWidgets())
             if (candidate->objectName() == "godrollTabbedBrowser") window = candidate;
@@ -401,6 +404,22 @@ private slots:
         inventory->page()->runJavaScript("history.replaceState({}, '', '/my-inventory?filter=solar')");
         QTRY_COMPARE(inventory->url().query(), QString("filter=solar"));
         QCOMPARE(tabs->count(), 4);
+
+        QWebEngineView *weapon = nullptr;
+        for (auto *view : window->findChildren<QWebEngineView *>())
+            if (view->property("tabRequestedUrl").toUrl().path() == "/weapon") weapon = view;
+        QVERIFY(weapon);
+        QTRY_COMPARE(weapon->title(), QString("Inventory"));
+        for (const auto &script : {"history.pushState({}, '', '/my-inventory')",
+                                   "location.assign('/my-inventory/')",
+                                   "window.open('/my-inventory', '_blank')"}) {
+            tabs->setCurrentIndex(1);
+            weapon->page()->runJavaScript(QString::fromLatin1(script));
+            QTRY_COMPARE(tabs->currentIndex(), 0);
+            QCOMPARE(tabs->count(), 4);
+            QCOMPARE(weapon->url().path(), QString("/weapon"));
+            QCOMPARE(inventory->url().query(), QString("filter=solar"));
+        }
     }
 
 

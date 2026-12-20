@@ -13,6 +13,7 @@ struct BrowserNavigationPolicy {
     std::function<bool(const QUrl &)> openExternal;
     // Temporarily keep HTTP(S) navigation in-app, including OAuth redirects.
     bool routeExternalLinks = false;
+    QUrl inventoryOrigin = QUrl("https://godroll.tv");
 };
 
 std::unique_ptr<AppWindowBackend> createEmbeddedBrowserBackend(BrowserNavigationPolicy policy = {});
