@@ -187,7 +187,7 @@ jobs:
 
           ### Changes in This Version
 
-          - Improved the reliability and consistency of automatic update checks.
+          - Further improved the reliability of launcher updates.
           
           ### Search Features
           - Anti-Champion types do not affect weapon ordering
@@ -234,6 +234,7 @@ jobs:
           - Weapon links open reliably in the user's preferred browser
           
           ### Auto-Updater
+          - Automatic checks retry silently after connection failures
           - Checks for updates at startup and when you return to the launcher at least 4 hours after the last check
           - Manual "Check for Updates" from system tray menu
           - One-click download and automatic installation

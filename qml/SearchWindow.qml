@@ -997,7 +997,7 @@ Rectangle {
             id: updateAvailableHint
             Layout.fillWidth: true
             Layout.topMargin: -8
-            visible: updateChecker.updateAvailable
+            visible: updateChecker.shouldNotifyUpdate
             text: "Update Available (v" + updateChecker.latestVersion + ")"
             font.family: searchWindow.mainFont
             font.pixelSize: 12

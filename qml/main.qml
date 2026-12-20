@@ -125,7 +125,7 @@ Window {
             }
             return
         }
-        if (root.blockingModalVisible || root.manualUpdateCheck || !updateChecker.updateAvailable ||
+        if (root.blockingModalVisible || root.manualUpdateCheck || !updateChecker.shouldNotifyUpdate ||
                 root.promptedVersion === updateChecker.latestVersion)
             return
         updateDialog.show()

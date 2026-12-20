@@ -119,7 +119,7 @@ Rectangle {
             color: "#252525"
             radius: 8
             clip: true
-            visible: updateChecker.releaseNotes.length > 0
+            visible: (updateChecker.updateAvailable || updateChecker.canReinstall) && updateChecker.releaseNotes.length > 0
             
             Flickable {
                 id: notesFlickable
@@ -385,6 +385,7 @@ Rectangle {
             // Reinstall button
             Rectangle {
                 id: reinstallBtn
+                visible: updateChecker.canReinstall
                 Layout.preferredWidth: updateChecker.downloading ? 180 : 140
                 Layout.preferredHeight: 40
                 color: updateChecker.downloading ? "#666666" : (reinstallMouse.containsMouse ? "#0bc5bf" : "#09d7d0")

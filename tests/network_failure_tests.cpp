@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QQueue>
 #include <QTemporaryDir>
+#include <QUuid>
 #include "launchersettings.h"
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -161,13 +162,78 @@ private slots:
         checker.checkForUpdates();
         QTRY_VERIFY(checker.updateAvailable());
         checker.skipVersion(checker.latestVersion());
-        QVERIFY(!checker.updateAvailable());
+        QVERIFY(!checker.shouldNotifyUpdate());
         checker.checkForUpdates();
         QTRY_VERIFY(!checker.checking());
+        QVERIFY(checker.updateAvailable());
+        QVERIFY(!checker.canReinstall());
+        QVERIFY(!checker.shouldNotifyUpdate());
+        checker.checkForUpdates();
+        QTRY_VERIFY(checker.shouldNotifyUpdate());
+        QCOMPARE(checker.latestVersion(), QString("99.0.1"));
+    }
+
+    void reinstallRequiresSameVersion() {
+        const auto original = QCoreApplication::applicationVersion();
+        const auto restore = qScopeGuard([original] { QCoreApplication::setApplicationVersion(original); });
+        QCoreApplication::setApplicationVersion("99.0.0");
+        FakeNetwork network;
+        network.responses.enqueue({release()});
+        network.responses.enqueue({release().replace("99.0.0", "98.0.0")});
+        UpdateChecker checker(nullptr, &network);
+        checker.checkForUpdates();
+        QTRY_VERIFY(checker.canReinstall());
+        checker.checkForUpdates();
+        QTRY_VERIFY(!checker.checking());
+        QVERIFY(!checker.canReinstall());
         QVERIFY(!checker.updateAvailable());
+        checker.downloadAndInstall();
+        QVERIFY(!checker.downloading());
+    }
+
+    void transferFailures_data() {
+        QTest::addColumn<QString>("stage");
+        QTest::newRow("checksum timeout") << "checksum";
+        QTest::newRow("zip stalls after checksum recovery") << "zip";
+        QTest::newRow("cached digest mismatch") << "mismatch";
+    }
+
+    void transferFailures() {
+        QFETCH(QString, stage);
+        const auto file = QUuid::createUuid().toByteArray(QUuid::WithoutBraces) + ".zip";
+        const QByteArray hash(64, 'a');
+        const auto asset = [](const QByteArray &name) {
+            return QJsonObject{{"name", QString::fromLatin1(name)},
+                               {"browser_download_url", "https://example.test/" + QString::fromLatin1(name)}};
+        };
+        auto zip = asset(file);
+        zip.insert("digest", "sha256:" + QString::fromLatin1(hash));
+        auto metadata = QJsonDocument::fromJson(release()).object();
+        metadata.insert("assets", QJsonArray{zip, asset(file + ".sha256")});
+        FakeNetwork network;
+        network.responses.enqueue({QJsonDocument(metadata).toJson()});
+        const Response stalled{{}, 0, QNetworkReply::NoError, -1};
+        if (stage == "mismatch") {
+            network.responses.enqueue({QByteArray(64, 'b') + "  " + file});
+        } else {
+            if (stage == "zip") {
+                network.responses.enqueue(stalled);
+                network.responses.enqueue({hash + "  " + file});
+            }
+            for (int i = 0; i < 3; ++i) network.responses.enqueue(stalled);
+        }
+        UpdateChecker checker(nullptr, &network, 40);
+        QSignalSpy failed(&checker, &UpdateChecker::downloadFailed);
+        QStringList stages;
+        connect(&checker, &UpdateChecker::statusTextChanged, this, [&] { stages << checker.statusText(); });
         checker.checkForUpdates();
         QTRY_VERIFY(checker.updateAvailable());
-        QCOMPARE(checker.latestVersion(), QString("99.0.1"));
+        checker.downloadAndInstall();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 2500);
+        if (stage == "zip") QVERIFY(stages.contains("Downloading..."));
+        QVERIFY(!checker.downloading());
+        QVERIFY(network.responses.isEmpty());
+        if (stage == "mismatch") QVERIFY(failed.first().first().toString().contains("don't match"));
     }
 
     void malformedUpdate_data() {

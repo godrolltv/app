@@ -19,6 +19,20 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QUuid>
+#include <QVersionNumber>
+
+static void logUpdate(const QString &event)
+{
+    qInfo().noquote() << "Updater:" << event;
+#ifndef GODROLL_TEST_SETTINGS
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/diagnostics";
+    if (!QDir().mkpath(dir)) return;
+    QFile file(dir + "/updater.log");
+    const auto mode = file.size() > 512 * 1024 ? QIODevice::Truncate : QIODevice::Append;
+    if (file.open(QIODevice::WriteOnly | mode))
+        file.write((QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) + " " + event + "\n").toUtf8());
+#endif
+}
 
 const QString UpdateChecker::UPDATE_API_URL = "https://godroll.tv/app/update";
 
@@ -36,6 +50,9 @@ UpdateChecker::UpdateChecker(QObject *parent, QNetworkAccessManager *networkMana
     connect(&m_retryTimer, &QTimer::timeout, this, &UpdateChecker::startCheck);
 
     LauncherSettings settings;
+    connect(this, &UpdateChecker::downloadFailed, this, [](const QString &message) {
+        logUpdate("Update failed: " + message);
+    });
     // Check if we just updated from a previous version
     m_updatedToVersion = settings.value("updatedToVersion", "").toString();
     if (!m_updatedToVersion.isEmpty() && m_updatedToVersion == m_currentVersion) {
@@ -219,14 +236,9 @@ void UpdateChecker::onNetworkReply(QNetworkReply *reply)
     
     qDebug() << "Download URL:" << m_downloadUrl;
     
-    // Check if update is available
-    m_updateAvailable = isNewerVersion(m_latestVersion, m_currentVersion);
-    
-    // Check if this version was skipped
-    if (m_updateAvailable && isVersionSkipped(m_latestVersion)) {
-        qDebug() << "Version" << m_latestVersion << "was skipped by user";
-        m_updateAvailable = false;
-    }
+    m_updateAvailable = QVersionNumber::fromString(m_latestVersion) > QVersionNumber::fromString(m_currentVersion);
+    m_skipped = isVersionSkipped(m_latestVersion);
+    logUpdate(QString("current=%1 latest=%2 skipped=%3").arg(m_currentVersion, m_latestVersion).arg(m_skipped));
     
     qDebug() << "Current version:" << m_currentVersion;
     qDebug() << "Latest version:" << m_latestVersion;
@@ -243,6 +255,7 @@ void UpdateChecker::onNetworkReply(QNetworkReply *reply)
 
 void UpdateChecker::failCheck(const QString &message)
 {
+    logUpdate("Check failed: " + message);
     if (m_retriesLeft > 0) {
         --m_retriesLeft;
         m_retryTimer.start();
@@ -274,26 +287,42 @@ QString UpdateChecker::checkFailureMessage(QNetworkReply *reply)
     return "The update check couldn't be completed. Please try again later.";
 }
 
-bool UpdateChecker::isNewerVersion(const QString &latest, const QString &current) const
+void UpdateChecker::watchTransfer(QNetworkReply *reply, bool checksum)
 {
-    // Parse version strings (e.g., "1.2.3" -> [1, 2, 3])
-    QStringList latestParts = latest.split('.');
-    QStringList currentParts = current.split('.');
-    
-    // Pad with zeros if needed
-    while (latestParts.size() < 3) latestParts.append("0");
-    while (currentParts.size() < 3) currentParts.append("0");
-    
-    // Compare each part
-    for (int i = 0; i < 3; ++i) {
-        int latestNum = latestParts[i].toInt();
-        int currentNum = currentParts[i].toInt();
-        
-        if (latestNum > currentNum) return true;
-        if (latestNum < currentNum) return false;
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    timer->setInterval(checksum ? m_checkTimeoutMs : 2 * m_checkTimeoutMs);
+    if (!checksum) {
+        // Large files may take minutes. Only time out a stalled connection.
+        connect(reply, &QNetworkReply::readyRead, timer, [timer]() { timer->start(); });
     }
-    
-    return false; // Versions are equal
+    connect(reply, &QNetworkReply::finished, timer, &QTimer::stop);
+    connect(timer, &QTimer::timeout, reply, [reply]() {
+        if (!reply->isFinished()) {
+            reply->setProperty("transferTimedOut", true);
+            reply->abort();
+        }
+    });
+    timer->start();
+    logUpdate(QString("%1 attempt=%2").arg(checksum ? "checksum" : "download").arg(m_transferRetries + 1));
+}
+
+bool UpdateChecker::retryTransfer(QNetworkReply *reply, bool checksum)
+{
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const auto error = reply->error();
+    const bool timeout = reply->property("transferTimedOut").toBool() || error == QNetworkReply::TimeoutError;
+    logUpdate(QString("%1 http=%2 error=%3 timeout=%4")
+        .arg(checksum ? "checksum" : "download").arg(status).arg(int(error)).arg(timeout));
+    const bool transient = timeout || status == 408 || status >= 500 ||
+        error == QNetworkReply::RemoteHostClosedError || error == QNetworkReply::HostNotFoundError ||
+        error == QNetworkReply::TemporaryNetworkFailureError || error == QNetworkReply::ConnectionRefusedError;
+    if (!transient || m_transferRetries >= 2) return false;
+    ++m_transferRetries;
+    setStatusText(checksum ? "Retrying verification..." : "Retrying download...");
+    QTimer::singleShot(qMin(1000, m_checkTimeoutMs) * m_transferRetries, this,
+                       checksum ? &UpdateChecker::requestChecksum : &UpdateChecker::startUpdateDownload);
+    return true;
 }
 
 void UpdateChecker::openDownloadPage()
@@ -309,8 +338,8 @@ void UpdateChecker::skipVersion(const QString &version)
 {
     LauncherSettings settings;
     settings.setValue("skippedVersion", version);
-    if (m_updateAvailable && m_latestVersion == version) {
-        m_updateAvailable = false;
+    if (m_latestVersion == version && !m_skipped) {
+        m_skipped = true;
         emit updateInfoChanged();
     }
     qDebug() << "Skipped version:" << version;
@@ -325,7 +354,8 @@ bool UpdateChecker::isVersionSkipped(const QString &version)
 
 void UpdateChecker::downloadAndInstall()
 {
-    if (m_checking || m_downloading || m_checksumReply || m_downloadUrl.isEmpty()) return;
+    if (m_checking || m_downloading || m_checksumReply || m_downloadUrl.isEmpty() ||
+        (!m_updateAvailable && !canReinstall())) return;
     
     // If URL is not a direct file download, open browser instead
     if (!m_downloadUrl.endsWith(".exe") && !m_downloadUrl.endsWith(".zip") && !m_downloadUrl.endsWith(".msi")) {
@@ -343,10 +373,15 @@ void UpdateChecker::downloadAndInstall()
     
     m_downloading = true;
     m_downloadProgress = 0;
-    setStatusText("Verifying update...");
+    m_transferRetries = 0;
+    requestChecksum();
     emit downloadingChanged();
     emit downloadProgressChanged();
+}
 
+void UpdateChecker::requestChecksum()
+{
+    setStatusText("Verifying update...");
     QNetworkRequest checksumRequest{QUrl(m_checksumUrl)};
     checksumRequest.setRawHeader("User-Agent", "GodrollLauncher");
     checksumRequest.setRawHeader("Accept", "text/plain");
@@ -354,6 +389,7 @@ void UpdateChecker::downloadAndInstall()
                                  QNetworkRequest::NoLessSafeRedirectPolicy);
     checksumRequest.setMaximumRedirectsAllowed(10);
     m_checksumReply = m_networkManager->get(checksumRequest);
+    watchTransfer(m_checksumReply, true);
     connect(m_checksumReply, &QNetworkReply::finished,
             this, &UpdateChecker::onChecksumFinished);
 }
@@ -378,8 +414,9 @@ void UpdateChecker::onChecksumFinished()
     };
 
     if (networkError != QNetworkReply::NoError) {
+        if (retryTransfer(reply, true)) return;
         qWarning() << "Checksum download failed:" << networkErrorText;
-        failVerification("The update checksum could not be downloaded. Please try again.");
+        failVerification("Couldn't verify the update. Check your connection and try again.");
         return;
     }
 
@@ -399,11 +436,13 @@ void UpdateChecker::onChecksumFinished()
     if (!m_releaseAssetSha256.isEmpty() &&
         checksumSha256 != m_releaseAssetSha256.toLower()) {
         qWarning() << "Release digest and checksum asset do not match";
-        failVerification("The update verification information does not match. Installation was stopped.");
+        failVerification("The update files don't match. Please check for updates again later.");
         return;
     }
 
     m_downloadSha256 = checksumSha256;
+    m_transferRetries = 0;
+    logUpdate("Checksum validated");
     startUpdateDownload();
 }
 
@@ -418,6 +457,9 @@ void UpdateChecker::startUpdateDownload()
     }
     
     // Prepare download location
+    setStatusText("Downloading...");
+    m_downloadProgress = 0;
+    emit downloadProgressChanged();
     QString downloadDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     QDir dir(downloadDir);
     if (!dir.exists()) {
@@ -464,6 +506,7 @@ void UpdateChecker::startUpdateDownload()
         return;
     }
     
+    watchTransfer(m_downloadReply, false);
     connect(m_downloadReply, &QNetworkReply::readyRead,
             this, &UpdateChecker::onDownloadReadyRead);
     connect(m_downloadReply, &QNetworkReply::downloadProgress, 
@@ -506,20 +549,22 @@ void UpdateChecker::onDownloadFinished()
     }
     
     if (m_downloadReply->error() != QNetworkReply::NoError) {
+        auto *reply = m_downloadReply;
+        m_downloadReply = nullptr;
+        reply->deleteLater();
+        delete m_downloadFile;
+        m_downloadFile = nullptr;
+        QFile::remove(m_downloadedFilePath);
+        if (retryTransfer(reply, false)) return;
         m_downloading = false;
         emit downloadingChanged();
-        qWarning() << "Download failed:" << m_downloadReply->errorString();
-        setStatusText("Download failed: " + m_downloadReply->errorString());
-        emit downloadFailed(m_downloadReply->errorString());
-        m_downloadReply->deleteLater();
-        m_downloadReply = nullptr;
-        if (m_downloadFile) {
-            delete m_downloadFile;
-            m_downloadFile = nullptr;
-        }
+        setStatusText("Download failed");
+        emit downloadFailed("The update could not be downloaded. Check your connection and try again.");
         return;
     }
     
+    logUpdate("Download complete; verifying file");
+    setStatusText("Checking file...");
     // Check file size
     qint64 fileSize = QFileInfo(m_downloadedFilePath).size();
     if (fileSize == 0) {
@@ -576,6 +621,7 @@ void UpdateChecker::onDownloadFinished()
         m_downloadFile = nullptr;
     }
     
+    logUpdate("Verified update package");
     emit downloadComplete(m_downloadedFilePath);
     
     // Check if it's a ZIP file
